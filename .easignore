@@ -1,0 +1,13 @@
+# Exclude local build artifacts and caches from EAS upload archives
+node_modules/
+.expo/
+dist/
+web-build/
+.git/
+.vscode/
+/ios
+/android
+*.log
+*.tsbuildinfo
+API_REQUIREMENTS.md
+AGENTS.md

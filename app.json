@@ -1,25 +1,97 @@
 {
   "expo": {
-    "name": "natata",
-    "slug": "natata",
+    "name": "Natata",
+    "slug": "rivyn",
+    "scheme": "natata",
     "version": "1.0.0",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/natata-logo.png",
+    "splash": {
+      "image": "./assets/natata-logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#F6F8F7"
+    },
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "id.my.natasyadvn.natata",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#F6F8F7",
+        "foregroundImage": "./assets/natata-logo.png",
+        "monochromeImage": "./assets/natata-logo.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "package": "id.my.natasyadvn.natata",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.VIBRATE",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "web": {
-      "favicon": "./assets/favicon.png"
-    }
+      "favicon": "./assets/natata-logo.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-status-bar",
+      "expo-secure-store",
+      "expo-sharing",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Izinkan Natata mengakses kamera untuk scan QR absensi, sertifikat, Face ID, dan video call.",
+          "microphonePermission": "Izinkan Natata mengakses mikrofon saat video call.",
+          "recordAudioAndroid": true,
+          "barcodeScannerEnabled": true
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Izinkan Natata mengakses galeri untuk unggah foto profil, KTP, tugas, dan lampiran chat.",
+          "cameraPermission": "Izinkan Natata mengakses kamera untuk memotret foto profil dan dokumen.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Izinkan Natata mengakses mikrofon untuk merekam pesan suara (Voice Note) dan panggilan suara.",
+          "recordAudioAndroid": true,
+          "enableBackgroundPlayback": true
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/natata-logo.png",
+          "color": "#0F9D8A"
+        }
+      ]
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "522432c2-5e63-4089-bd35-40e029a2f0cc"
+      }
+    },
+    "owner": "corvyn-team"
   }
 }

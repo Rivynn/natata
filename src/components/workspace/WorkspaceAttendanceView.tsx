@@ -2,12 +2,21 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { router } from 'expo-router';
-import { useRef, useState } from 'react';
-import { Image, Pressable, StyleSheet, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  Easing,
+  Image,
+  Pressable,
+  StyleSheet,
+  View,
+} from 'react-native';
 import { Button, Surface, Text, TextInput } from 'react-native-paper';
 
 import { NatataColors, NatataRadius, NatataSpacing } from '@/constants/theme';
 import { participantService } from '@/services/participantService';
+import { realtimeSocket } from '@/services/realtimeSocket';
 import { natataAlert, useUiStore } from '@/store/uiStore';
 import type { ParticipantAttendancePageDTO } from '@/types/api.types';
 import { parseUniversalQr } from '@/utils/qrParser';
@@ -68,10 +77,30 @@ export function WorkspaceAttendanceView({
   const [mode, setMode] = useState<CheckInMode>('CODE');
   const [manualCode, setManualCode] = useState('');
   const [qrScanned, setQrScanned] = useState(false);
-  const [isCapturingFace, setIsCapturingFace] = useState(false);
+  const [faceCamReady, setFaceCamReady] = useState(false);
+  const [facePaused, setFacePaused] = useState(false);
+  const [faceScanTick, setFaceScanTick] = useState(0);
+  const [faceBox, setFaceBox] = useState<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [faceGuidance, setFaceGuidance] = useState(
+    'Mendeteksi wajah secara otomatis...'
+  );
+  const [faceConfidence, setFaceConfidence] = useState<number | null>(null);
+  const [faceFrameSize, setFaceFrameSize] = useState({ width: 300, height: 260 });
 
   const faceCameraRef = useRef<CameraView>(null);
   const qrLockRef = useRef(false);
+  const faceBusyRef = useRef(false);
+  const faceWsFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const faceErrorStreakRef = useRef(0);
+  const scanBeamAnim = useRef(new Animated.Value(0)).current;
+
+  const activeSession = data.activeSession;
+  const myAtt = data.myAttendance;
 
   const refreshAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['workspace-attendance', trainingId] });
@@ -106,66 +135,244 @@ export function WorkspaceAttendanceView({
     },
   });
 
-  const faceMutation = useMutation({
-    mutationFn: (photoBase64: string) =>
-      participantService.checkInTrainingByFace(trainingId, [], photoBase64),
-    onSuccess: res => {
-      refreshAll();
-      showNotificationPopup({
-        title: 'Absensi Wajah Berhasil',
-        message: res.message,
-        variant: 'success',
-        badgeLabel: 'Face ID',
-      });
-    },
-    onError: error => {
-      natataAlert.error(
-        'Verifikasi Wajah Gagal',
-        error instanceof Error ? error.message : 'Tidak dapat memverifikasi wajah saat ini.'
-      );
-    },
-  });
+  // Minta izin kamera otomatis saat masuk tab FACE
+  useEffect(() => {
+    if (
+      mode === 'FACE' &&
+      data.faceBiometricRegistered &&
+      permission &&
+      !permission.granted &&
+      permission.canAskAgain
+    ) {
+      void requestPermission();
+    }
+  }, [mode, data.faceBiometricRegistered, permission, requestPermission]);
 
-  const handleVerifyFace = async () => {
-    if (!faceCameraRef.current || isCapturingFace || faceMutation.isPending) return;
-    setIsCapturingFace(true);
-    try {
-      const pic = await faceCameraRef.current.takePictureAsync({
-        base64: true,
-        quality: 0.65,
-      });
-      if (!pic?.base64) {
-        natataAlert.error('Kamera Gagal', 'Foto wajah tidak tertangkap. Pastikan kamera siap.');
+  const isFaceLoopActive = Boolean(
+    mode === 'FACE' &&
+      activeSession?.isAttendanceWindowOpen &&
+      !myAtt &&
+      data.faceBiometricRegistered &&
+      permission?.granted &&
+      faceCamReady &&
+      !facePaused
+  );
+
+  // Animasi laser scan AI lembut pada tab Face ID
+  useEffect(() => {
+    if (!isFaceLoopActive) {
+      scanBeamAnim.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(scanBeamAnim, {
+          toValue: 1,
+          duration: 1650,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(scanBeamAnim, {
+          toValue: 0,
+          duration: 1650,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [isFaceLoopActive, scanBeamAnim]);
+
+  // Listener WebSocket Real-Time untuk hasil absensi AI Face & event sinkronisasi
+  useEffect(() => {
+    if (mode !== 'FACE') return;
+
+    const unsub = realtimeSocket.subscribe(msg => {
+      if (msg.type === 'FACE_ATTENDANCE_RECORDED') {
+        refreshAll();
         return;
       }
-      faceMutation.mutate(`data:image/jpeg;base64,${pic.base64}`);
-    } catch (err) {
-      natataAlert.error(
-        'Kamera Belum Siap',
-        err instanceof Error ? err.message : 'Silakan ulangi pengambilan wajah.'
-      );
-    } finally {
-      setIsCapturingFace(false);
-    }
-  };
+      if (msg.type === 'face:busy') {
+        if (faceWsFallbackRef.current) {
+          clearTimeout(faceWsFallbackRef.current);
+          faceWsFallbackRef.current = null;
+        }
+        faceBusyRef.current = false;
+        return;
+      }
+      if (msg.type === 'face:result') {
+        const d = (msg.data && typeof msg.data === 'object'
+          ? msg.data
+          : msg) as {
+          mode?: string;
+          box?: { x: number; y: number; width: number; height: number } | null;
+          guidance?: string;
+          confidence?: number | null;
+          attendanceRecorded?: boolean;
+          message?: string;
+        };
+        if (d.mode && d.mode !== 'ATTENDANCE') return;
 
-  const activeSession = data.activeSession;
-  const myAtt = data.myAttendance;
+        if (faceWsFallbackRef.current) {
+          clearTimeout(faceWsFallbackRef.current);
+          faceWsFallbackRef.current = null;
+        }
+        faceBusyRef.current = false;
+        faceErrorStreakRef.current = 0;
+        setFaceBox(d.box ?? null);
+        if (d.guidance) setFaceGuidance(d.guidance);
+        const conf =
+          typeof d.confidence === 'number' && Number.isFinite(d.confidence)
+            ? Math.round(d.confidence)
+            : null;
+        setFaceConfidence(conf);
+
+        if (d.attendanceRecorded) {
+          setFacePaused(true);
+          refreshAll();
+          showNotificationPopup({
+            title: 'Absensi Wajah Berhasil',
+            message: conf
+              ? `Hadir tercatat otomatis (kecocokan AI ${conf}%).`
+              : d.message || 'Kehadiran Anda tercatat melalui AI Face ID.',
+            variant: 'success',
+            badgeLabel: 'AI Face ID',
+          });
+        }
+      }
+    });
+
+    return () => unsub();
+  }, [mode, trainingId]);
+
+  // Loop AI Face Attendance Real-Time setiap 1300ms (animateShutter=false + dual-path WS -> HTTP fallback)
+  useEffect(() => {
+    if (!isFaceLoopActive) return;
+
+    let cancelled = false;
+    faceErrorStreakRef.current = 0;
+
+    if (!realtimeSocket.isConnected()) {
+      void realtimeSocket.connect();
+    }
+
+    const runHttpAttendance = async (frameBase64: string) => {
+      try {
+        const res = await participantService.detectFaceBiometric({
+          mode: 'ATTENDANCE',
+          trainingId,
+          frameBase64,
+        });
+        if (cancelled) return;
+
+        faceErrorStreakRef.current = 0;
+        setFaceBox(res.box);
+        setFaceGuidance(res.guidance);
+        setFaceConfidence(res.confidence ?? null);
+
+        if (res.attendanceRecorded) {
+          setFacePaused(true);
+          refreshAll();
+          showNotificationPopup({
+            title: 'Absensi Wajah Berhasil',
+            message: res.confidence
+              ? `Hadir tercatat otomatis (kecocokan AI ${res.confidence}%).`
+              : res.message || 'Kehadiran Anda tercatat melalui AI Face ID.',
+            variant: 'success',
+            badgeLabel: 'AI Face ID',
+          });
+        }
+      } catch (err) {
+        if (cancelled) return;
+        faceErrorStreakRef.current += 1;
+        if (faceErrorStreakRef.current >= 5) {
+          setFacePaused(true);
+          natataAlert.error(
+            'Verifikasi Wajah Terhenti',
+            err instanceof Error
+              ? err.message
+              : 'Tidak dapat memverifikasi wajah saat ini.',
+            () => {
+              setFacePaused(false);
+              setFaceScanTick(t => t + 1);
+            }
+          );
+        }
+      } finally {
+        faceBusyRef.current = false;
+      }
+    };
+
+    const timer = setInterval(() => {
+      if (cancelled || faceBusyRef.current || !faceCameraRef.current) return;
+      faceBusyRef.current = true;
+
+      void (async () => {
+        try {
+          const snap = await faceCameraRef.current?.takePictureAsync({
+            base64: true,
+            quality: 0.35,
+            skipProcessing: true,
+            shutterSound: false,
+          });
+          if (cancelled || !snap?.base64) {
+            faceBusyRef.current = false;
+            return;
+          }
+
+          const frameBase64 = `data:image/jpeg;base64,${snap.base64}`;
+
+          // Prioritas 1: Kirim via WebSocket (/ws) + fallback HTTP 2.2s
+          const sentViaWs = realtimeSocket.send({
+            type: 'face:detect',
+            mode: 'ATTENDANCE',
+            trainingId,
+            frameBase64,
+          });
+          if (sentViaWs) {
+            if (faceWsFallbackRef.current) clearTimeout(faceWsFallbackRef.current);
+            faceWsFallbackRef.current = setTimeout(() => {
+              faceWsFallbackRef.current = null;
+              if (!cancelled && faceBusyRef.current) {
+                void runHttpAttendance(frameBase64);
+              }
+            }, 2200);
+            return;
+          }
+
+          await runHttpAttendance(frameBase64);
+        } catch {
+          faceBusyRef.current = false;
+        }
+      })();
+    }, 1300);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      if (faceWsFallbackRef.current) {
+        clearTimeout(faceWsFallbackRef.current);
+        faceWsFallbackRef.current = null;
+      }
+      faceBusyRef.current = false;
+    };
+  }, [isFaceLoopActive, trainingId, faceScanTick]);
 
   return (
     <View style={styles.container}>
-      {/* Status Sesi Aktif & Kehadiran Anda */}
-      <Surface style={styles.card} elevation={0}>
+      {/* Status Sesi Aktif & Kehadiran Anda — Deep Emerald Hero */}
+      <View style={styles.heroStatusCard}>
         <View style={styles.sessionTopRow}>
           <View
             style={[
               styles.badge,
               {
                 backgroundColor: myAtt
-                  ? NatataColors.successSoft
+                  ? 'rgba(52, 211, 153, 0.22)'
                   : activeSession?.isAttendanceWindowOpen
-                  ? NatataColors.primarySoft
-                  : NatataColors.surfaceMuted,
+                  ? 'rgba(251, 191, 36, 0.24)'
+                  : 'rgba(255, 255, 255, 0.14)',
               },
             ]}
           >
@@ -174,10 +381,10 @@ export function WorkspaceAttendanceView({
                 styles.badgeText,
                 {
                   color: myAtt
-                    ? NatataColors.success
+                    ? '#6EE7B7'
                     : activeSession?.isAttendanceWindowOpen
-                    ? NatataColors.primaryDeep
-                    : NatataColors.textMuted,
+                    ? '#FDE68A'
+                    : '#CCFBF1',
                 },
               ]}
             >
@@ -189,30 +396,32 @@ export function WorkspaceAttendanceView({
             </Text>
           </View>
           {activeSession ? (
-            <Text style={styles.sessionTag}>Sesi ke-{activeSession.sessionNumber}</Text>
+            <View style={styles.heroSessionNumPill}>
+              <Text style={styles.heroSessionTag}>Sesi ke-{activeSession.sessionNumber}</Text>
+            </View>
           ) : null}
         </View>
 
         {activeSession ? (
           <>
-            <Text style={styles.sessionTitle}>{activeSession.title}</Text>
-            <Text style={styles.sessionMeta}>
+            <Text style={styles.heroSessionTitle}>{activeSession.title}</Text>
+            <Text style={styles.heroSessionMeta}>
               {formatDateId(activeSession.sessionDate)} •{' '}
               {activeSession.location || 'Lokasi sesuai jadwal'}
             </Text>
 
             {myAtt ? (
-              <View style={styles.checkedBox}>
+              <View style={styles.heroCheckedBox}>
                 <MaterialCommunityIcons
                   name="check-circle"
                   size={20}
-                  color={NatataColors.success}
+                  color="#6EE7B7"
                 />
                 <View style={styles.checkedTextWrap}>
-                  <Text style={styles.checkedTitle}>
+                  <Text style={styles.heroCheckedTitle}>
                     Tercatat Hadir ({formatMethodLabel(myAtt.method)})
                   </Text>
-                  <Text style={styles.checkedSub}>
+                  <Text style={styles.heroCheckedSub}>
                     Check-in pukul {formatTimeId(myAtt.checkInAt)}
                     {myAtt.notes ? ` • ${myAtt.notes}` : ''}
                   </Text>
@@ -221,11 +430,11 @@ export function WorkspaceAttendanceView({
             ) : null}
           </>
         ) : (
-          <Text style={styles.emptySessionNote}>
-            Saat instruktur membuka sesi absensi, tombol Check-In Kode, QR, dan Face Recognition akan aktif di sini.
+          <Text style={styles.heroEmptyNote}>
+            Saat instruktur membuka sesi absensi, metode Check-In Kode, Scan QR, dan AI Face ID akan aktif di sini.
           </Text>
         )}
-      </Surface>
+      </View>
 
       {/* Form Absen 3 Mode: Kode Manual | Scan QR | Face Recognition */}
       {activeSession?.isAttendanceWindowOpen && !myAtt ? (
@@ -249,6 +458,11 @@ export function WorkspaceAttendanceView({
                     setMode(m.key);
                     setQrScanned(false);
                     qrLockRef.current = false;
+                    if (m.key === 'FACE') {
+                      setFaceCamReady(false);
+                      setFacePaused(false);
+                      setFaceScanTick(t => t + 1);
+                    }
                   }}
                 >
                   <MaterialCommunityIcons
@@ -396,29 +610,85 @@ export function WorkspaceAttendanceView({
                 </View>
               ) : (
                 <>
-                  <View style={styles.cameraFrame}>
+                  <View
+                    style={styles.cameraFrame}
+                    onLayout={e => {
+                      const { width, height } = e.nativeEvent.layout;
+                      if (width > 0 && height > 0) {
+                        setFaceFrameSize({ width, height });
+                      }
+                    }}
+                  >
                     <CameraView
                       ref={faceCameraRef}
                       style={StyleSheet.absoluteFill}
                       facing="front"
+                      animateShutter={false}
+                      onCameraReady={() => setFaceCamReady(true)}
                     />
-                    <View style={styles.faceOval} pointerEvents="none" />
+                    <View style={StyleSheet.absoluteFill} pointerEvents="none">
+                      {isFaceLoopActive ? (
+                        <Animated.View
+                          style={[
+                            styles.aiScanBeam,
+                            {
+                              transform: [
+                                {
+                                  translateY: scanBeamAnim.interpolate({
+                                    inputRange: [0, 1],
+                                    outputRange: [
+                                      20,
+                                      Math.max(120, faceFrameSize.height - 28),
+                                    ],
+                                  }),
+                                },
+                              ],
+                            },
+                          ]}
+                        />
+                      ) : null}
+                      {faceBox ? (
+                        <View
+                          style={[
+                            styles.aiTrackBox,
+                            {
+                              left: Math.max(
+                                8,
+                                (1 - faceBox.x - faceBox.width) *
+                                  faceFrameSize.width
+                              ),
+                              top: Math.max(8, faceBox.y * faceFrameSize.height),
+                              width: Math.max(
+                                56,
+                                faceBox.width * faceFrameSize.width
+                              ),
+                              height: Math.max(
+                                56,
+                                faceBox.height * faceFrameSize.height
+                              ),
+                            },
+                          ]}
+                        />
+                      ) : (
+                        <View style={styles.faceOvalCenter}>
+                          <View style={styles.faceOval} />
+                        </View>
+                      )}
+                    </View>
+                  </View>
+                  <View style={styles.autoFaceStatusRow}>
+                    <ActivityIndicator size="small" color={NatataColors.primary} />
+                    <Text style={styles.autoFaceStatusText} numberOfLines={2}>
+                      {facePaused
+                        ? 'Menunggu konfirmasi pemindaian ulang...'
+                        : faceConfidence !== null
+                        ? `${faceGuidance} (${faceConfidence}%)`
+                        : faceGuidance}
+                    </Text>
                   </View>
                   <Text style={styles.helperCenter}>
-                    Posisikan wajah di tengah bingkai dengan pencahayaan cukup.
+                    Arahkan wajah ke kamera dengan pencahayaan cukup — AI memverifikasi dan mencatat kehadiran otomatis.
                   </Text>
-                  <Button
-                    mode="contained"
-                    icon="face-recognition"
-                    loading={isCapturingFace || faceMutation.isPending}
-                    disabled={isCapturingFace || faceMutation.isPending}
-                    onPress={() => {
-                      void handleVerifyFace();
-                    }}
-                    style={styles.primaryBtn}
-                  >
-                    Verifikasi & Absen Wajah
-                  </Button>
                 </>
               )}
             </View>
@@ -795,5 +1065,102 @@ const styles = StyleSheet.create({
   historyBadgeText: {
     fontSize: 11,
     fontWeight: '700',
+  },
+  autoFaceStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: NatataColors.primarySoft,
+    borderRadius: NatataRadius.full,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+  },
+  autoFaceStatusText: {
+    fontSize: 12.5,
+    fontWeight: '700',
+    color: NatataColors.primaryDeep,
+    flexShrink: 1,
+  },
+  aiScanBeam: {
+    position: 'absolute',
+    left: 20,
+    right: 20,
+    top: 0,
+    height: 2.5,
+    borderRadius: 2,
+    backgroundColor: '#34D399',
+  },
+  aiTrackBox: {
+    position: 'absolute',
+    borderWidth: 2.5,
+    borderColor: '#34D399',
+    borderRadius: 16,
+    backgroundColor: 'rgba(16, 185, 129, 0.08)',
+  },
+  faceOvalCenter: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroStatusCard: {
+    backgroundColor: '#062B26',
+    borderRadius: 22,
+    padding: 18,
+    gap: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(110, 231, 183, 0.22)',
+    shadowColor: '#062B26',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
+    shadowRadius: 14,
+    elevation: 6,
+  },
+  heroSessionNumPill: {
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    paddingHorizontal: 10,
+    paddingVertical: 3.5,
+    borderRadius: NatataRadius.full,
+  },
+  heroSessionTag: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#CCFBF1',
+  },
+  heroSessionTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    marginTop: 2,
+  },
+  heroSessionMeta: {
+    fontSize: 12.5,
+    color: 'rgba(204, 251, 241, 0.80)',
+  },
+  heroCheckedBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: 'rgba(52, 211, 153, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(52, 211, 153, 0.32)',
+    borderRadius: 14,
+    padding: 12,
+    marginTop: 4,
+  },
+  heroCheckedTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  heroCheckedSub: {
+    fontSize: 11.5,
+    color: '#CCFBF1',
+    marginTop: 1,
+  },
+  heroEmptyNote: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: 'rgba(204, 251, 241, 0.80)',
   },
 });

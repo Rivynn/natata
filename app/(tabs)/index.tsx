@@ -17,6 +17,7 @@ import { router } from 'expo-router';
 import { ActivityIndicator, Avatar, Surface, Text } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { PremiumBannerCard } from '@/components/home/PremiumBannerCard';
 import { TrainingDetailModal } from '@/components/TrainingDetailModal';
 import { NatataColors, NatataRadius, NatataSpacing } from '@/constants/theme';
 import {
@@ -95,10 +96,43 @@ export default function HomeScreen() {
 
   const latestTrainings = useMemo(() => trainings.slice(0, 8), [trainings]);
 
-  const popularTrainings = useMemo(
-    () => [...trainings].sort((a, b) => b.registered - a.registered).slice(0, 4),
-    [trainings]
-  );
+  // Peta popularitas kategori berdasarkan total peserta per kategori
+  const categoryTrendMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of categories) {
+      map.set(c.title.toLowerCase(), (c.totalTrainings ?? 0) * 10);
+    }
+    for (const t of trainings) {
+      const key = t.category.toLowerCase();
+      map.set(key, (map.get(key) ?? 0) + (t.registered || 0));
+    }
+    return map;
+  }, [categories, trainings]);
+
+  // Leaderboard Pelatihan Populer: utamakan yang Dibuka/Berjalan + kategori trending + peminat
+  const popularTrainings = useMemo(() => {
+    const scoreOf = (t: HomeTrainingViewItem) => {
+      const lowerStatus = t.status.toLowerCase();
+      const isClosed =
+        lowerStatus.includes('selesai') || lowerStatus.includes('tutup');
+      const isOpen =
+        lowerStatus.includes('buka') || lowerStatus.includes('dibuka');
+      const catTrend = categoryTrendMap.get(t.category.toLowerCase()) ?? 0;
+      const activeBonus = isOpen ? 2000 : !isClosed ? 1200 : 0;
+      const participantBonus = t.registered > 0 ? 400 + t.registered * 8 : 0;
+      return activeBonus + participantBonus + catTrend;
+    };
+
+    return [...trainings]
+      .filter(t => {
+        const lowerStatus = t.status.toLowerCase();
+        const isClosed =
+          lowerStatus.includes('selesai') || lowerStatus.includes('tutup');
+        return !isClosed || t.registered > 0;
+      })
+      .sort((a, b) => scoreOf(b) - scoreOf(a))
+      .slice(0, 4);
+  }, [trainings, categoryTrendMap]);
 
   const isRefreshing =
     bannersQuery.isRefetching ||
@@ -168,16 +202,86 @@ export default function HomeScreen() {
           />
         }
       >
-        {/* Top Bar: Search Bar + Ikon Cepat */}
+        {/* Premium Top Brand & Greeting Bar */}
+        <View style={styles.brandHeaderRow}>
+          <View style={styles.brandHeaderLeft}>
+            <View style={styles.brandLogoMini}>
+              <Image
+                source={require('../../assets/natata-logo.png')}
+                style={styles.brandLogoMiniImg}
+                resizeMode="contain"
+              />
+            </View>
+            <View>
+              <Text style={styles.greetingSub}>Halo, Selamat Belajar</Text>
+              <Text style={styles.greetingName} numberOfLines={1}>
+                {user?.fullName?.split(' ')[0] || 'Peserta Natata'}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.brandHeaderActions}>
+            <Pressable
+              style={({ pressed }) => [
+                styles.iconCircleBtn,
+                pressed && styles.cardPressed,
+              ]}
+              onPress={() => router.push('/chat')}
+              hitSlop={4}
+            >
+              <MaterialCommunityIcons
+                name="chat-processing-outline"
+                size={19}
+                color={NatataColors.primaryDeep}
+              />
+              {hasUnreadChat ? <View style={styles.chatDot} /> : null}
+            </Pressable>
+
+            <Pressable
+              style={({ pressed }) => [
+                styles.iconCircleBtn,
+                pressed && styles.cardPressed,
+              ]}
+              onPress={() => router.push('/notifications')}
+              hitSlop={4}
+            >
+              <MaterialCommunityIcons
+                name="bell-outline"
+                size={19}
+                color={NatataColors.primaryDeep}
+              />
+              {hasUnreadNotif ? <View style={styles.notifDot} /> : null}
+            </Pressable>
+
+            <Pressable
+              onPress={() => router.push('/(tabs)/profile')}
+              style={styles.avatarRing}
+              hitSlop={4}
+            >
+              {user?.avatarUrl ? (
+                <Image source={{ uri: user.avatarUrl }} style={styles.avatarImage} />
+              ) : (
+                <Avatar.Text
+                  size={34}
+                  label={initials}
+                  style={styles.avatar}
+                  labelStyle={styles.avatarLabel}
+                />
+              )}
+            </Pressable>
+          </View>
+        </View>
+
+        {/* Elevated Search Bar + Smart QR Button */}
         <View style={styles.topBar}>
           <View style={styles.searchPill}>
             <MaterialCommunityIcons
               name="magnify"
-              size={19}
-              color={NatataColors.textMuted}
+              size={20}
+              color={NatataColors.primary}
             />
             <RNTextInput
-              placeholder="Cari tema, pelatihan..."
+              placeholder="Cari tema, pelatihan, atau instruktur..."
               placeholderTextColor={NatataColors.textMuted}
               value={searchQuery}
               onChangeText={setSearchQuery}
@@ -197,54 +301,18 @@ export default function HomeScreen() {
           </View>
 
           <Pressable
-            style={styles.iconCircleBtn}
+            style={({ pressed }) => [
+              styles.qrQuickBtn,
+              pressed && styles.cardPressed,
+            ]}
             onPress={() => router.push('/scanner')}
             hitSlop={4}
           >
             <MaterialCommunityIcons
               name="qrcode-scan"
-              size={18}
-              color={NatataColors.textPrimary}
-            />
-          </Pressable>
-
-          <Pressable
-            style={styles.iconCircleBtn}
-            onPress={() => router.push('/chat')}
-            hitSlop={4}
-          >
-            <MaterialCommunityIcons
-              name="chat-processing-outline"
               size={19}
-              color={NatataColors.textPrimary}
+              color="#FFFFFF"
             />
-            {hasUnreadChat ? <View style={styles.chatDot} /> : null}
-          </Pressable>
-
-          <Pressable
-            style={styles.iconCircleBtn}
-            onPress={() => router.push('/notifications')}
-            hitSlop={4}
-          >
-            <MaterialCommunityIcons
-              name="bell-outline"
-              size={19}
-              color={NatataColors.textPrimary}
-            />
-            {hasUnreadNotif ? <View style={styles.notifDot} /> : null}
-          </Pressable>
-
-          <Pressable onPress={() => router.push('/(tabs)/profile')} hitSlop={4}>
-            {user?.avatarUrl ? (
-              <Image source={{ uri: user.avatarUrl }} style={styles.avatarImage} />
-            ) : (
-              <Avatar.Text
-                size={34}
-                label={initials}
-                style={styles.avatar}
-                labelStyle={styles.avatarLabel}
-              />
-            )}
           </Pressable>
         </View>
 
@@ -259,49 +327,14 @@ export default function HomeScreen() {
             snapToInterval={BANNER_WIDTH}
             contentContainerStyle={styles.bannerList}
           >
-            {banners.map(banner => (
-              <Pressable
+            {banners.map((banner, idx) => (
+              <PremiumBannerCard
                 key={banner.id}
+                banner={banner}
+                width={BANNER_WIDTH}
+                index={idx}
                 onPress={() => handleBannerPress(banner.trainingId)}
-                style={[
-                  styles.bannerCard,
-                  { width: BANNER_WIDTH, backgroundColor: banner.softBg },
-                ]}
-              >
-                <View style={styles.bannerLeft}>
-                  <View style={styles.bannerBadge}>
-                    <Text style={[styles.bannerBadgeText, { color: banner.accentColor }]}>
-                      {banner.badgeText}
-                    </Text>
-                  </View>
-                  <Text style={styles.bannerTitle} numberOfLines={2}>
-                    {banner.title}
-                  </Text>
-                  <Text style={styles.bannerSubtitle} numberOfLines={2}>
-                    {banner.subtitle}
-                  </Text>
-                  <View style={[styles.bannerCta, { backgroundColor: banner.accentColor }]}>
-                    <Text style={styles.bannerCtaText}>{banner.ctaLabel}</Text>
-                    <MaterialCommunityIcons name="arrow-right" size={14} color="#FFFFFF" />
-                  </View>
-                </View>
-
-                {banner.imageUrl ? (
-                  <Image
-                    source={{ uri: banner.imageUrl }}
-                    style={styles.bannerThumb}
-                    resizeMode="cover"
-                  />
-                ) : (
-                  <View style={styles.bannerArtBox}>
-                    <MaterialCommunityIcons
-                      name={banner.iconName as keyof typeof MaterialCommunityIcons.glyphMap}
-                      size={40}
-                      color={banner.accentColor}
-                    />
-                  </View>
-                )}
-              </Pressable>
+              />
             ))}
           </ScrollView>
 
@@ -354,18 +387,50 @@ export default function HomeScreen() {
                 })
               }
             >
-              <View style={[styles.categoryIconBox, { backgroundColor: cat.softBg }]}>
-                <MaterialCommunityIcons
-                  name={cat.iconName as keyof typeof MaterialCommunityIcons.glyphMap}
-                  size={25}
-                  color={cat.accentColor}
-                />
+              <View
+                style={[
+                  styles.categoryAccentBar,
+                  { backgroundColor: cat.accentColor },
+                ]}
+              />
+              <View
+                style={[
+                  styles.categoryIconOuter,
+                  { backgroundColor: cat.softBg },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.categoryIconBox,
+                    { borderColor: `${cat.accentColor}30` },
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name={cat.iconName as keyof typeof MaterialCommunityIcons.glyphMap}
+                    size={24}
+                    color={cat.accentColor}
+                  />
+                </View>
               </View>
               <Text style={styles.categoryTitle} numberOfLines={2}>
                 {cat.title}
               </Text>
               {typeof cat.totalTrainings === 'number' ? (
-                <Text style={styles.categoryCount}>{cat.totalTrainings} kelas</Text>
+                <View
+                  style={[
+                    styles.categoryCountPill,
+                    { backgroundColor: cat.softBg },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.categoryCount,
+                      { color: cat.accentColor },
+                    ]}
+                  >
+                    {cat.totalTrainings} kelas
+                  </Text>
+                </View>
               ) : null}
             </Pressable>
           ))}
@@ -503,9 +568,20 @@ export default function HomeScreen() {
           </ScrollView>
         )}
 
-        {/* Pelatihan Populer */}
+        {/* Pelatihan Populer — Gaya Trending Leaderboard */}
         <View style={[styles.sectionHeader, styles.sectionTopGap]}>
-          <Text style={styles.sectionTitle}>Pelatihan Populer</Text>
+          <View style={styles.sectionTitleGroup}>
+            <View style={styles.sectionTitleRow}>
+              <Text style={styles.sectionTitle}>Pelatihan Populer</Text>
+              <View style={styles.trendingPill}>
+                <MaterialCommunityIcons name="fire" size={12} color="#EA580C" />
+                <Text style={styles.trendingPillText}>TRENDING</Text>
+              </View>
+            </View>
+            <Text style={styles.sectionSubCaption}>
+              Paling diminati peserta akhir-akhir ini
+            </Text>
+          </View>
           <Pressable
             style={styles.seeAllRow}
             onPress={() =>
@@ -526,64 +602,161 @@ export default function HomeScreen() {
         </View>
 
         <View style={styles.popularList}>
-          {popularTrainings.map((training, idx) => (
-            <Pressable
-              key={training.id}
-              onPress={() => setSelectedTraining(training)}
-            >
-              <Surface style={styles.popularCard} elevation={0}>
-                <View style={styles.popularRankBadge}>
-                  <Text style={styles.popularRankText}>#{idx + 1}</Text>
-                </View>
+          {popularTrainings.map((training, idx) => {
+            const rankTheme =
+              idx === 0
+                ? { bg: '#FEF3C7', text: '#B45309', border: '#FCD34D', icon: 'crown' as const }
+                : idx === 1
+                ? { bg: '#F1F5F9', text: '#475569', border: '#CBD5E1', icon: 'medal-outline' as const }
+                : idx === 2
+                ? { bg: '#FFEDD5', text: '#C2410C', border: '#FDBA74', icon: 'medal-outline' as const }
+                : { bg: NatataColors.primarySoft, text: NatataColors.primaryDeep, border: NatataColors.primarySoftBorder, icon: null };
 
-                <View style={styles.popularThumb}>
-                  {training.imageUrl ? (
-                    <Image
-                      source={{ uri: training.imageUrl }}
-                      style={styles.popularThumbImg}
-                      resizeMode="cover"
-                    />
-                  ) : (
-                    <MaterialCommunityIcons
-                      name="fire"
-                      size={24}
-                      color={NatataColors.warning}
-                    />
-                  )}
-                </View>
+            const quota = Math.max(training.quota || 30, training.registered || 1);
+            const fillPct =
+              training.registered > 0
+                ? Math.min(100, Math.round((training.registered / quota) * 100))
+                : 0;
+            const lowerStatus = training.status.toLowerCase();
+            const isOpen =
+              lowerStatus.includes('buka') || lowerStatus.includes('dibuka');
+            const isClosed =
+              lowerStatus.includes('selesai') || lowerStatus.includes('tutup');
+            const statusBg = isOpen
+              ? NatataColors.successSoft
+              : isClosed
+              ? NatataColors.surfaceMuted
+              : NatataColors.infoSoft;
+            const statusColor = isOpen
+              ? NatataColors.success
+              : isClosed
+              ? NatataColors.textMuted
+              : NatataColors.info;
 
-                <View style={styles.popularBody}>
-                  <Text style={styles.popularCategory} numberOfLines={1}>
-                    {training.category}
-                  </Text>
-                  <Text style={styles.popularTitle} numberOfLines={2}>
-                    {training.title}
-                  </Text>
-                  <View style={styles.popularStatsRow}>
-                    <MaterialCommunityIcons
-                      name="account-group-outline"
-                      size={13}
-                      color={NatataColors.primaryDark}
-                    />
-                    <Text style={styles.popularStatsText}>
-                      {training.registered} peserta • {training.mode}
+            return (
+              <Pressable
+                key={training.id}
+                style={({ pressed }) => [pressed && styles.cardPressed]}
+                onPress={() => setSelectedTraining(training)}
+              >
+                <Surface
+                  style={[
+                    styles.popularCard,
+                    idx === 0 && styles.popularCardTop,
+                  ]}
+                  elevation={0}
+                >
+                  <View
+                    style={[
+                      styles.popularRankBadge,
+                      {
+                        backgroundColor: rankTheme.bg,
+                        borderColor: rankTheme.border,
+                      },
+                    ]}
+                  >
+                    {rankTheme.icon ? (
+                      <MaterialCommunityIcons
+                        name={rankTheme.icon}
+                        size={14}
+                        color={rankTheme.text}
+                      />
+                    ) : null}
+                    <Text
+                      style={[styles.popularRankText, { color: rankTheme.text }]}
+                    >
+                      #{idx + 1}
                     </Text>
                   </View>
-                </View>
 
-                <MaterialCommunityIcons
-                  name="chevron-right"
-                  size={18}
-                  color={NatataColors.textMuted}
-                />
-              </Surface>
-            </Pressable>
-          ))}
+                  <View style={styles.popularThumb}>
+                    {training.imageUrl ? (
+                      <Image
+                        source={{ uri: training.imageUrl }}
+                        style={styles.popularThumbImg}
+                        resizeMode="cover"
+                      />
+                    ) : (
+                      <MaterialCommunityIcons
+                        name="fire"
+                        size={24}
+                        color={idx === 0 ? '#D97706' : NatataColors.primary}
+                      />
+                    )}
+                  </View>
+
+                  <View style={styles.popularBody}>
+                    <View style={styles.popularMetaTop}>
+                      <Text style={styles.popularCategory} numberOfLines={1}>
+                        {training.category}
+                      </Text>
+                      <View
+                        style={[
+                          styles.popularModeChip,
+                          { backgroundColor: statusBg },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.popularModeChipText,
+                            { color: statusColor },
+                          ]}
+                        >
+                          {isOpen ? 'Dibuka' : isClosed ? 'Selesai' : 'Berjalan'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.popularTitle} numberOfLines={2}>
+                      {training.title}
+                    </Text>
+
+                    <View style={styles.popularBarRow}>
+                      {training.registered > 0 ? (
+                        <>
+                          <View style={styles.popularBarTrack}>
+                            <View
+                              style={[
+                                styles.popularBarFill,
+                                {
+                                  width: `${Math.max(10, fillPct)}%`,
+                                  backgroundColor:
+                                    idx === 0 ? '#F59E0B' : NatataColors.primary,
+                                },
+                              ]}
+                            />
+                          </View>
+                          <Text style={styles.popularStatsText}>
+                            {training.registered}/{quota} peserta
+                          </Text>
+                        </>
+                      ) : (
+                        <Text style={styles.popularTrendReason}>
+                          🔥 Kategori unggulan • {training.mode} • Kuota {quota}
+                        </Text>
+                      )}
+                    </View>
+                  </View>
+
+                  <MaterialCommunityIcons
+                    name="chevron-right"
+                    size={18}
+                    color={NatataColors.textMuted}
+                  />
+                </Surface>
+              </Pressable>
+            );
+          })}
         </View>
 
-        {/* Pengumuman — Desain Hangat, Editorial, Ringkas + Thumbnail Gambar */}
+        {/* Kabar & Pengumuman — Editorial Spotlight Feed */}
         <View style={[styles.sectionHeader, styles.sectionTopGap]}>
-          <Text style={styles.sectionTitle}>Kabar & Pengumuman</Text>
+          <View style={styles.sectionTitleGroup}>
+            <Text style={styles.sectionTitle}>Kabar & Pengumuman</Text>
+            <Text style={styles.sectionSubCaption}>
+              Informasi resmi terbaru dari penyelenggara
+            </Text>
+          </View>
           <Pressable
             style={styles.seeAllRow}
             onPress={() => router.push('/explore/announcements')}
@@ -599,47 +772,72 @@ export default function HomeScreen() {
         </View>
 
         <View style={styles.announcementList}>
-          {announcements.map(ann => {
+          {announcements.map((ann, idx) => {
             const pill = getAnnouncementPill(ann.category);
+            const isSpotlight = idx === 0 || ann.isPinned;
             return (
               <Pressable
                 key={ann.id}
                 style={({ pressed }) => [pressed && styles.cardPressed]}
                 onPress={() => router.push('/explore/announcements')}
               >
-                <Surface style={styles.announcementCard} elevation={1}>
-                  <View style={styles.annRow}>
-                    <View style={styles.annLeft}>
-                      <View style={styles.annMetaRow}>
-                        <View style={[styles.annPill, { backgroundColor: pill.bg }]}>
-                          <Text style={[styles.annPillText, { color: pill.color }]}>
-                            {pill.label}
+                <Surface
+                  style={[
+                    styles.announcementCard,
+                    isSpotlight && styles.announcementSpotlight,
+                  ]}
+                  elevation={0}
+                >
+                  <View
+                    style={[
+                      styles.annAccentStripe,
+                      { backgroundColor: pill.color },
+                    ]}
+                  />
+                  <View style={styles.annInner}>
+                    {isSpotlight ? (
+                      <View style={styles.spotlightTopRow}>
+                        <View style={styles.spotlightBadge}>
+                          <MaterialCommunityIcons
+                            name="bullhorn-variant-outline"
+                            size={12}
+                            color="#FFFFFF"
+                          />
+                          <Text style={styles.spotlightBadgeText}>
+                            {ann.isPinned ? 'DISOROT • UTAMA' : 'TERBARU'}
                           </Text>
                         </View>
-                        {ann.isPinned ? (
-                          <View style={styles.pinTag}>
-                            <MaterialCommunityIcons
-                              name="pin"
-                              size={11}
-                              color={NatataColors.primaryDark}
-                            />
-                          </View>
-                        ) : null}
                         <Text style={styles.annDate}>
                           {formatShortDate(ann.publishedAt)}
                         </Text>
                       </View>
+                    ) : null}
 
-                      <Text style={styles.annTitle} numberOfLines={2}>
-                        {ann.title}
-                      </Text>
-                      <Text style={styles.annContent} numberOfLines={2}>
-                        {ann.content}
-                      </Text>
+                    <View style={styles.annRow}>
+                      <View style={styles.annLeft}>
+                        {!isSpotlight ? (
+                          <View style={styles.annMetaRow}>
+                            <View style={[styles.annPill, { backgroundColor: pill.bg }]}>
+                              <Text style={[styles.annPillText, { color: pill.color }]}>
+                                {pill.label}
+                              </Text>
+                            </View>
+                            <Text style={styles.annDate}>
+                              {formatShortDate(ann.publishedAt)}
+                            </Text>
+                          </View>
+                        ) : null}
 
-                      <View style={styles.annAuthorRow}>
-                        <View style={styles.annDot} />
-                        <Text style={styles.annAuthorText} numberOfLines={1}>
+                        <Text style={styles.annTitle} numberOfLines={2}>
+                          {ann.title}
+                        </Text>
+                        <Text style={styles.annContent} numberOfLines={2}>
+                          {ann.content}
+                        </Text>
+
+                        <View style={styles.annAuthorRow}>
+                          <View style={[styles.annDot, { backgroundColor: pill.color }]} />
+                          <Text style={styles.annAuthorText} numberOfLines={1}>
                           {ann.authorName}
                         </Text>
                       </View>
@@ -652,6 +850,7 @@ export default function HomeScreen() {
                         resizeMode="cover"
                       />
                     ) : null}
+                  </View>
                   </View>
                 </Surface>
               </Pressable>
@@ -677,58 +876,140 @@ const styles = StyleSheet.create({
     paddingTop: NatataSpacing.sm,
     paddingBottom: 100,
   },
+  brandHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: NatataSpacing.lg,
+    marginBottom: 12,
+  },
+  brandHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  brandLogoMini: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#DCEAE5',
+    padding: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#0F3D36',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  brandLogoMiniImg: {
+    width: '100%',
+    height: '100%',
+  },
+  greetingSub: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: NatataColors.textSecondary,
+  },
+  greetingName: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: NatataColors.textPrimary,
+    letterSpacing: -0.2,
+  },
+  brandHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: NatataSpacing.lg,
-    gap: 8,
+    gap: 9,
     marginBottom: NatataSpacing.md,
   },
   searchPill: {
     flex: 1,
-    height: 40,
+    height: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: NatataColors.surface,
-    borderRadius: NatataRadius.full,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: NatataColors.border,
-    paddingHorizontal: 12,
-    gap: 6,
+    borderColor: '#E1ECE8',
+    paddingHorizontal: 14,
+    gap: 8,
+    shadowColor: '#0F3D36',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 2,
   },
   searchInput: {
     flex: 1,
-    fontSize: 13,
+    fontSize: 13.5,
     color: NatataColors.textPrimary,
     paddingVertical: 0,
   },
-  iconCircleBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: NatataColors.surface,
-    borderWidth: 1,
-    borderColor: NatataColors.border,
+  qrQuickBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 15,
+    backgroundColor: NatataColors.primary,
     alignItems: 'center',
     justifyContent: 'center',
+    shadowColor: NatataColors.primaryDeep,
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
+    elevation: 4,
+  },
+  iconCircleBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 13,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E1ECE8',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#0F3D36',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    elevation: 1,
   },
   notifDot: {
     position: 'absolute',
     top: 7,
     right: 8,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
     backgroundColor: NatataColors.error,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
   },
   chatDot: {
     position: 'absolute',
     top: 7,
     right: 7,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
     backgroundColor: NatataColors.primary,
+    borderWidth: 1.5,
+    borderColor: '#FFFFFF',
+  },
+  avatarRing: {
+    padding: 2,
+    borderRadius: 20,
+    borderWidth: 1.5,
+    borderColor: NatataColors.primary,
   },
   avatar: {
     backgroundColor: NatataColors.primary,
@@ -737,8 +1018,6 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
-    borderWidth: 1,
-    borderColor: NatataColors.border,
   },
   avatarLabel: {
     fontSize: 13,
@@ -871,21 +1150,49 @@ const styles = StyleSheet.create({
   categoryCard: {
     width: '31.3%',
     backgroundColor: NatataColors.surface,
-    borderRadius: NatataRadius.lg,
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: NatataColors.border,
-    paddingVertical: 12,
+    borderColor: '#E5ECE9',
+    paddingTop: 14,
+    paddingBottom: 12,
     paddingHorizontal: 8,
     alignItems: 'center',
-    gap: 6,
+    gap: 7,
+    overflow: 'hidden',
+    shadowColor: '#0F3D36',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 2,
   },
   cardPressed: {
+    opacity: 0.9,
+    transform: [{ scale: 0.96 }],
+  },
+  categoryAccentBar: {
+    position: 'absolute',
+    top: 0,
+    left: 18,
+    right: 18,
+    height: 3,
+    borderBottomLeftRadius: 3,
+    borderBottomRightRadius: 3,
     opacity: 0.85,
   },
+  categoryIconOuter: {
+    width: 52,
+    height: 52,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 4,
+  },
   categoryIconBox: {
-    width: 46,
-    height: 46,
-    borderRadius: 14,
+    width: '100%',
+    height: '100%',
+    borderRadius: 13,
+    backgroundColor: 'rgba(255, 255, 255, 0.75)',
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -897,10 +1204,14 @@ const styles = StyleSheet.create({
     lineHeight: 15,
     minHeight: 30,
   },
+  categoryCountPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: NatataRadius.full,
+  },
   categoryCount: {
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: NatataColors.textMuted,
+    fontSize: 10,
+    fontWeight: '800',
   },
   loadingWrap: {
     paddingVertical: NatataSpacing.xl,
@@ -1018,38 +1329,80 @@ const styles = StyleSheet.create({
   enrollPillClosedText: {
     color: NatataColors.textMuted,
   },
-  popularList: {
-    paddingHorizontal: NatataSpacing.lg,
-    gap: 10,
+  sectionTitleGroup: {
+    flex: 1,
+    gap: 2,
   },
-  popularCard: {
-    backgroundColor: NatataColors.surface,
-    borderRadius: NatataRadius.lg,
-    borderWidth: 1,
-    borderColor: NatataColors.border,
-    padding: NatataSpacing.md,
+  sectionTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
+  },
+  sectionSubCaption: {
+    fontSize: 11.5,
+    color: NatataColors.textSecondary,
+  },
+  trendingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FDBA74',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: NatataRadius.full,
+  },
+  trendingPillText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    color: '#EA580C',
+  },
+  popularList: {
+    paddingHorizontal: NatataSpacing.lg,
+    gap: 11,
+  },
+  popularCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#E5ECE9',
+    padding: 13,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    shadowColor: '#0F3D36',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  popularCardTop: {
+    borderColor: '#FCD34D',
+    backgroundColor: '#FFFDF7',
+    shadowColor: '#D97706',
+    shadowOpacity: 0.1,
   },
   popularRankBadge: {
-    width: 28,
-    height: 28,
-    borderRadius: 9,
-    backgroundColor: NatataColors.primarySoft,
+    minWidth: 36,
+    paddingVertical: 6,
+    paddingHorizontal: 6,
+    borderRadius: 12,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 1,
   },
   popularRankText: {
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '800',
-    color: NatataColors.primaryDeep,
   },
   popularThumb: {
-    width: 50,
-    height: 50,
-    borderRadius: 12,
-    backgroundColor: NatataColors.warningSoft,
+    width: 54,
+    height: 54,
+    borderRadius: 14,
+    backgroundColor: NatataColors.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -1060,41 +1413,113 @@ const styles = StyleSheet.create({
   },
   popularBody: {
     flex: 1,
-    gap: 2,
+    gap: 4,
+  },
+  popularMetaTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
   },
   popularCategory: {
+    flex: 1,
     fontSize: 11,
-    fontWeight: '600',
+    fontWeight: '700',
     color: NatataColors.primaryDark,
+  },
+  popularModeChip: {
+    backgroundColor: NatataColors.surfaceMuted,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: NatataRadius.full,
+  },
+  popularModeChipText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    color: NatataColors.textSecondary,
   },
   popularTitle: {
     fontSize: 13.5,
-    fontWeight: '700',
+    fontWeight: '800',
     color: NatataColors.textPrimary,
     lineHeight: 18,
   },
-  popularStatsRow: {
+  popularBarRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 8,
     marginTop: 2,
   },
+  popularBarTrack: {
+    flex: 1,
+    height: 5,
+    borderRadius: 999,
+    backgroundColor: '#E8F0ED',
+    overflow: 'hidden',
+  },
+  popularBarFill: {
+    height: '100%',
+    borderRadius: 999,
+  },
   popularStatsText: {
-    fontSize: 11.5,
+    fontSize: 11,
+    fontWeight: '700',
     color: NatataColors.textSecondary,
+  },
+  popularTrendReason: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: NatataColors.primaryDeep,
   },
   announcementList: {
     paddingHorizontal: NatataSpacing.lg,
     gap: 12,
   },
   announcementCard: {
-    backgroundColor: NatataColors.surface,
+    backgroundColor: '#FFFFFF',
     borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#E5ECE9',
+    flexDirection: 'row',
+    overflow: 'hidden',
+    shadowColor: '#0F3D36',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 12,
+    elevation: 2,
+  },
+  announcementSpotlight: {
+    borderColor: NatataColors.primarySoftBorder,
+    backgroundColor: '#FAFFFD',
+  },
+  annAccentStripe: {
+    width: 4.5,
+  },
+  annInner: {
+    flex: 1,
     padding: 15,
-    shadowColor: '#0F1C18',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.05,
-    shadowRadius: 10,
+    gap: 8,
+  },
+  spotlightTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  spotlightBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: NatataColors.primaryDeep,
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
+    borderRadius: NatataRadius.full,
+  },
+  spotlightBadgeText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    color: '#FFFFFF',
   },
   annRow: {
     flexDirection: 'row',

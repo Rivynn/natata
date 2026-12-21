@@ -12,6 +12,7 @@ export default function ChatLayout() {
       <Stack.Screen name="index" />
       <Stack.Screen name="[roomId]" />
       <Stack.Screen name="call" />
+      <Stack.Screen name="ai-assistant" />
     </Stack>
   );
 }

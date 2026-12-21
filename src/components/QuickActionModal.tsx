@@ -31,7 +31,9 @@ interface QuickActionModalProps {
 export function QuickActionModal({ action, onClose }: QuickActionModalProps) {
   const queryClient = useQueryClient();
   const showNotificationPopup = useUiStore(s => s.showNotificationPopup);
+  const setActiveWorkspaceTrainingId = useUiStore(s => s.setActiveWorkspaceTrainingId);
 
+  const [selectedTrainingId, setSelectedTrainingId] = useState<string | null>(null);
   const [attendanceCode, setAttendanceCode] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [attendanceResult, setAttendanceResult] =
@@ -42,11 +44,9 @@ export function QuickActionModal({ action, onClose }: QuickActionModalProps) {
     setAttendanceResult(null);
     setErrorText(null);
     setAttendanceCode('');
+    setSelectedTrainingId(null);
 
-    if (action === 'scan_qr') {
-      onClose();
-      router.push('/scanner');
-    } else if (action === 'verify_cert') {
+    if (action === 'scan_qr' || action === 'verify_cert') {
       onClose();
       router.push('/scanner');
     }
@@ -58,12 +58,25 @@ export function QuickActionModal({ action, onClose }: QuickActionModalProps) {
     enabled: action === 'attendance',
   });
 
+  const activeSessions = activeSessionsQuery.data ?? [];
+
+  useEffect(() => {
+    if (activeSessions.length > 0 && !selectedTrainingId) {
+      const firstUnchecked =
+        activeSessions.find(s => !s.alreadyCheckedIn) || activeSessions[0];
+      setSelectedTrainingId(firstUnchecked.trainingId);
+    }
+  }, [activeSessions, selectedTrainingId]);
+
   if (action !== 'attendance') return null;
 
-  const handleAttendanceSubmit = async (trainingId?: string) => {
+  const selectedSession =
+    activeSessions.find(s => s.trainingId === selectedTrainingId) || null;
+
+  const handleAttendanceSubmit = async () => {
     const clean = attendanceCode.trim();
     if (!clean) {
-      setErrorText('Masukkan kode absensi dari instruktur.');
+      setErrorText('Masukkan kode absensi dari instruktur terlebih dahulu.');
       return;
     }
     setErrorText(null);
@@ -71,11 +84,12 @@ export function QuickActionModal({ action, onClose }: QuickActionModalProps) {
     try {
       const result = await participantService.submitQuickAttendance({
         codeOrQr: clean,
-        trainingId,
+        trainingId: selectedTrainingId || undefined,
         method: 'ATTENDANCE_CODE',
       });
       setAttendanceResult(result);
       void queryClient.invalidateQueries({ queryKey: ['workspace-attendance'] });
+      void queryClient.invalidateQueries({ queryKey: ['participant-enrollments'] });
       void queryClient.invalidateQueries({
         queryKey: ['quick-active-attendance-sessions'],
       });
@@ -94,7 +108,19 @@ export function QuickActionModal({ action, onClose }: QuickActionModalProps) {
     }
   };
 
-  const activeSessions = activeSessionsQuery.data ?? [];
+  const handleOpenFaceId = () => {
+    const targetId = selectedTrainingId || activeSessions[0]?.trainingId;
+    onClose();
+    if (targetId) {
+      setActiveWorkspaceTrainingId(targetId);
+      router.push({
+        pathname: '/workspace/attendance',
+        params: { trainingId: targetId },
+      });
+    } else {
+      router.push('/account/face-biometric');
+    }
+  };
 
   return (
     <Modal
@@ -109,18 +135,28 @@ export function QuickActionModal({ action, onClose }: QuickActionModalProps) {
       >
         <Pressable style={styles.backdropDismiss} onPress={onClose} />
 
-        <Surface style={styles.sheet} elevation={4}>
-          <View style={styles.handleBar} />
-
-          <View style={styles.sheetHeader}>
-            <Text style={styles.sheetTitle}>Absen Cepat Peserta</Text>
-            <Pressable style={styles.closeBtn} onPress={onClose} hitSlop={8}>
-              <MaterialCommunityIcons
-                name="close"
-                size={20}
-                color={NatataColors.textSecondary}
-              />
-            </Pressable>
+        <View style={styles.sheetOuter}>
+          {/* Deep Emerald Curved Sheet Header */}
+          <View style={styles.sheetHeroHeader}>
+            <View style={styles.handleBar} />
+            <View style={styles.headerRow}>
+              <View style={styles.headerIconBox}>
+                <MaterialCommunityIcons
+                  name="calendar-check-outline"
+                  size={21}
+                  color="#6EE7B7"
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.sheetTitle}>Absen Cepat Peserta</Text>
+                <Text style={styles.sheetSub}>
+                  Pilih sesi aktif lalu absen via QR, AI Face ID, atau Kode
+                </Text>
+              </View>
+              <Pressable style={styles.closeBtn} onPress={onClose} hitSlop={8}>
+                <MaterialCommunityIcons name="close" size={18} color="#FFFFFF" />
+              </Pressable>
+            </View>
           </View>
 
           <ScrollView
@@ -143,135 +179,260 @@ export function QuickActionModal({ action, onClose }: QuickActionModalProps) {
               <View style={styles.successBox}>
                 <View style={styles.successIconCircle}>
                   <MaterialCommunityIcons
-                    name="calendar-check"
-                    size={40}
-                    color={NatataColors.primary}
+                    name="check-decagram"
+                    size={44}
+                    color={NatataColors.success}
                   />
                 </View>
-                <Text style={styles.successTitle}>Kehadiran Tercatat</Text>
+                <Text style={styles.successTitle}>Kehadiran Tercatat!</Text>
                 <Text style={styles.successDesc}>
                   {attendanceResult.sessionTitle || attendanceResult.message}
                 </Text>
-                <Button
-                  mode="contained"
-                  onPress={onClose}
-                  style={styles.primaryBtn}
-                >
-                  Selesai
-                </Button>
+                {attendanceResult.checkedInAt ? (
+                  <View style={styles.successTimePill}>
+                    <MaterialCommunityIcons
+                      name="clock-check-outline"
+                      size={14}
+                      color={NatataColors.primaryDeep}
+                    />
+                    <Text style={styles.successTimeText}>
+                      Check-in:{' '}
+                      {new Date(attendanceResult.checkedInAt).toLocaleTimeString(
+                        'id-ID',
+                        { hour: '2-digit', minute: '2-digit' }
+                      )}{' '}
+                      WITA
+                    </Text>
+                  </View>
+                ) : null}
+
+                <View style={styles.successBtnRow}>
+                  {selectedTrainingId ? (
+                    <Button
+                      mode="outlined"
+                      onPress={() => {
+                        onClose();
+                        router.push({
+                          pathname: '/workspace/attendance',
+                          params: { trainingId: selectedTrainingId },
+                        });
+                      }}
+                      style={styles.successBtn}
+                    >
+                      Lihat Absensi
+                    </Button>
+                  ) : null}
+                  <Button
+                    mode="contained"
+                    onPress={onClose}
+                    style={styles.successBtn}
+                  >
+                    Selesai
+                  </Button>
+                </View>
               </View>
             ) : (
-              <View style={styles.sectionGap}>
-                {/* Daftar Sesi yang Sedang Dibuka Live */}
-                {activeSessionsQuery.isLoading ? (
-                  <View style={styles.loadingRow}>
-                    <ActivityIndicator size="small" color={NatataColors.primary} />
-                    <Text style={styles.loadingText}>
-                      Memeriksa sesi absensi aktif di kelas Anda...
-                    </Text>
-                  </View>
-                ) : activeSessions.length > 0 ? (
-                  <View style={styles.activeList}>
-                    {activeSessions.map(ses => (
-                      <Surface
-                        key={ses.trainingId}
-                        style={styles.activeSessionCard}
-                        elevation={0}
-                      >
-                        <View style={styles.sessionTopRow}>
-                          <View style={styles.sessionTag}>
-                            <Text style={styles.sessionTagText}>
-                              Sesi {ses.sessionNumber} Dibuka
-                            </Text>
-                          </View>
-                          {ses.alreadyCheckedIn ? (
-                            <Text style={styles.doneLabel}>Sudah Hadir</Text>
-                          ) : null}
-                        </View>
-                        <Text style={styles.sessionTitle}>{ses.sessionTitle}</Text>
-                        <Text style={styles.sessionMeta}>
-                          {ses.trainingTitle}
-                          {ses.location ? ` • ${ses.location}` : ''}
-                        </Text>
+              <View style={styles.flowGap}>
+                {/* 3 Quick Method Cards */}
+                <View style={styles.methodGrid}>
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.methodCard,
+                      pressed && { transform: [{ scale: 0.96 }] },
+                    ]}
+                    onPress={() => {
+                      onClose();
+                      router.push('/scanner');
+                    }}
+                  >
+                    <View style={[styles.methodIcon, { backgroundColor: '#E0F2FE' }]}>
+                      <MaterialCommunityIcons
+                        name="qrcode-scan"
+                        size={22}
+                        color="#0284C7"
+                      />
+                    </View>
+                    <Text style={styles.methodTitle}>Scan QR</Text>
+                    <Text style={styles.methodSub}>Otomatis</Text>
+                  </Pressable>
 
-                        {!ses.alreadyCheckedIn ? (
-                          <View style={styles.sessionActionsRow}>
-                            <Button
-                              mode="outlined"
-                              compact
-                              icon="face-recognition"
-                              onPress={() => {
-                                onClose();
-                                router.push({
-                                  pathname: '/workspace/attendance',
-                                  params: { trainingId: ses.trainingId },
-                                });
-                              }}
-                              style={styles.sessionActionBtn}
-                            >
-                              Face ID / Detail
-                            </Button>
-                          </View>
-                        ) : null}
-                      </Surface>
-                    ))}
-                  </View>
-                ) : (
-                  <Surface style={styles.neutralSessionCard} elevation={0}>
-                    <Text style={styles.neutralTitle}>
-                      Gunakan Scan QR atau Kode Sesi
-                    </Text>
-                    <Text style={styles.neutralSub}>
-                      Masukkan kode sesi dari pelatih atau pindai QR Code. Sistem mencocokkan ke kelas Anda secara otomatis.
-                    </Text>
-                  </Surface>
-                )}
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.methodCard,
+                      pressed && { transform: [{ scale: 0.96 }] },
+                    ]}
+                    onPress={handleOpenFaceId}
+                  >
+                    <View style={[styles.methodIcon, { backgroundColor: '#EDE9FE' }]}>
+                      <MaterialCommunityIcons
+                        name="face-recognition"
+                        size={22}
+                        color="#7C3AED"
+                      />
+                    </View>
+                    <Text style={styles.methodTitle}>AI Face ID</Text>
+                    <Text style={styles.methodSub}>Tanpa kode</Text>
+                  </Pressable>
 
-                <View>
-                  <Text style={styles.inputLabel}>Kode Absensi Sesi</Text>
-                  <TextInput
-                    mode="outlined"
-                    placeholder="Masukkan kode dari pelatih..."
-                    value={attendanceCode}
-                    onChangeText={t => setAttendanceCode(t.toUpperCase())}
-                    autoCapitalize="characters"
-                    outlineStyle={styles.inputOutline}
-                    style={styles.input}
-                  />
+                  <View style={[styles.methodCard, styles.methodCardActive]}>
+                    <View
+                      style={[
+                        styles.methodIcon,
+                        { backgroundColor: NatataColors.primarySoft },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name="keyboard-outline"
+                        size={22}
+                        color={NatataColors.primaryDeep}
+                      />
+                    </View>
+                    <Text
+                      style={[
+                        styles.methodTitle,
+                        { color: NatataColors.primaryDeep },
+                      ]}
+                    >
+                      Kode Sesi
+                    </Text>
+                    <Text style={styles.methodSub}>Ketik manual</Text>
+                  </View>
                 </View>
 
-                <Button
-                  mode="contained"
-                  icon="check-circle-outline"
-                  loading={isSubmitting}
-                  disabled={isSubmitting || !attendanceCode.trim()}
-                  onPress={() =>
-                    void handleAttendanceSubmit(
-                      activeSessions.length === 1
-                        ? activeSessions[0].trainingId
-                        : undefined
-                    )
-                  }
-                  style={styles.primaryBtn}
-                >
-                  Catat Kehadiran Sekarang
-                </Button>
+                {/* STEP 1: Pilih Sesi Aktif */}
+                <View style={styles.stepSection}>
+                  <View style={styles.stepHeaderRow}>
+                    <View style={styles.stepNumBadge}>
+                      <Text style={styles.stepNumText}>1</Text>
+                    </View>
+                    <Text style={styles.stepTitle}>Sesi Absensi Aktif Saat Ini</Text>
+                  </View>
 
-                <Button
-                  mode="outlined"
-                  icon="qrcode-scan"
-                  onPress={() => {
-                    onClose();
-                    router.push('/scanner');
-                  }}
-                  style={styles.outlineBtn}
-                >
-                  Scan QR Otomatis
-                </Button>
+                  {activeSessionsQuery.isLoading ? (
+                    <View style={styles.loadingRow}>
+                      <ActivityIndicator size="small" color={NatataColors.primary} />
+                      <Text style={styles.loadingText}>
+                        Memeriksa sesi dibuka di kelas Anda...
+                      </Text>
+                    </View>
+                  ) : activeSessions.length > 0 ? (
+                    <View style={styles.activeList}>
+                      {activeSessions.map(ses => {
+                        const isSelected = ses.trainingId === selectedTrainingId;
+                        return (
+                          <Pressable
+                            key={ses.trainingId}
+                            onPress={() => setSelectedTrainingId(ses.trainingId)}
+                          >
+                            <Surface
+                              style={[
+                                styles.activeSessionCard,
+                                isSelected && styles.activeSessionCardSelected,
+                              ]}
+                              elevation={0}
+                            >
+                              <View style={styles.sessionTopRow}>
+                                <View style={styles.liveTag}>
+                                  <View style={styles.liveDot} />
+                                  <Text style={styles.liveTagText}>
+                                    LIVE • Sesi {ses.sessionNumber}
+                                  </Text>
+                                </View>
+                                {ses.alreadyCheckedIn ? (
+                                  <View style={styles.doneChip}>
+                                    <MaterialCommunityIcons
+                                      name="check-circle"
+                                      size={12}
+                                      color={NatataColors.success}
+                                    />
+                                    <Text style={styles.doneLabel}>Hadir</Text>
+                                  </View>
+                                ) : isSelected ? (
+                                  <MaterialCommunityIcons
+                                    name="radiobox-marked"
+                                    size={18}
+                                    color={NatataColors.primary}
+                                  />
+                                ) : (
+                                  <MaterialCommunityIcons
+                                    name="radiobox-blank"
+                                    size={18}
+                                    color={NatataColors.textMuted}
+                                  />
+                                )}
+                              </View>
+                              <Text style={styles.sessionTitle}>
+                                {ses.sessionTitle}
+                              </Text>
+                              <Text style={styles.sessionMeta} numberOfLines={1}>
+                                {ses.trainingTitle}
+                                {ses.location ? ` • ${ses.location}` : ''}
+                              </Text>
+                            </Surface>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : (
+                    <View style={styles.neutralSessionCard}>
+                      <MaterialCommunityIcons
+                        name="information-outline"
+                        size={18}
+                        color={NatataColors.primaryDeep}
+                      />
+                      <Text style={styles.neutralSub}>
+                        Tidak ada sesi terjadwal terdeteksi otomatis. Anda tetap bisa memasukkan kode sesi dari pelatih di bawah ini.
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                {/* STEP 2: Masukkan Kode Sesi */}
+                <View style={styles.stepSection}>
+                  <View style={styles.stepHeaderRow}>
+                    <View style={styles.stepNumBadge}>
+                      <Text style={styles.stepNumText}>2</Text>
+                    </View>
+                    <Text style={styles.stepTitle}>Masukkan Kode Absensi</Text>
+                  </View>
+
+                  <TextInput
+                    mode="outlined"
+                    placeholder="Contoh: NATATA-SES2"
+                    value={attendanceCode}
+                    onChangeText={t => {
+                      setAttendanceCode(t.toUpperCase());
+                      if (errorText) setErrorText(null);
+                    }}
+                    autoCapitalize="characters"
+                    outlineStyle={styles.inputOutline}
+                    outlineColor={NatataColors.border}
+                    activeOutlineColor={NatataColors.primary}
+                    style={styles.input}
+                  />
+
+                  <Button
+                    mode="contained"
+                    icon="check-circle-outline"
+                    loading={isSubmitting}
+                    disabled={
+                      isSubmitting ||
+                      !attendanceCode.trim() ||
+                      Boolean(selectedSession?.alreadyCheckedIn)
+                    }
+                    onPress={() => void handleAttendanceSubmit()}
+                    style={styles.primaryBtn}
+                    contentStyle={{ height: 48 }}
+                  >
+                    {selectedSession?.alreadyCheckedIn
+                      ? 'Anda Sudah Hadir di Sesi Ini'
+                      : 'Catat Kehadiran Sekarang'}
+                  </Button>
+                </View>
               </View>
             )}
           </ScrollView>
-        </Surface>
+        </View>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -280,72 +441,153 @@ export function QuickActionModal({ action, onClose }: QuickActionModalProps) {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 25, 22, 0.45)',
+    backgroundColor: 'rgba(6, 26, 22, 0.58)',
     justifyContent: 'flex-end',
   },
   backdropDismiss: {
     flex: 1,
   },
-  sheet: {
-    backgroundColor: NatataColors.surface,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+  sheetOuter: {
+    backgroundColor: NatataColors.background,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    overflow: 'hidden',
+    maxHeight: '88%',
+  },
+  sheetHeroHeader: {
+    backgroundColor: '#062B26',
     paddingHorizontal: NatataSpacing.lg,
-    paddingBottom: NatataSpacing.xl,
-    maxHeight: '85%',
+    paddingBottom: 18,
   },
   handleBar: {
-    width: 40,
+    width: 42,
     height: 4,
     borderRadius: 2,
-    backgroundColor: NatataColors.border,
+    backgroundColor: 'rgba(255, 255, 255, 0.28)',
     alignSelf: 'center',
     marginTop: 10,
-    marginBottom: 12,
+    marginBottom: 14,
   },
-  sheetHeader: {
+  headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: NatataSpacing.md,
+    gap: 11,
+  },
+  headerIconBox: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   sheetTitle: {
-    fontSize: 18,
+    fontSize: 17.5,
     fontWeight: '800',
-    color: NatataColors.textPrimary,
+    color: '#FFFFFF',
+  },
+  sheetSub: {
+    fontSize: 12,
+    color: 'rgba(204, 251, 241, 0.78)',
+    marginTop: 1,
   },
   closeBtn: {
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: NatataColors.surfaceMuted,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   sheetContent: {
-    paddingBottom: NatataSpacing.md,
-  },
-  sectionGap: {
-    gap: NatataSpacing.md,
+    padding: NatataSpacing.lg,
+    paddingBottom: 30,
+    gap: 14,
   },
   errorBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     backgroundColor: NatataColors.errorSoft,
-    borderRadius: NatataRadius.md,
-    padding: NatataSpacing.md,
-    marginBottom: NatataSpacing.md,
+    borderRadius: 14,
+    padding: 12,
   },
   errorText: {
     flex: 1,
-    fontSize: 13,
-    color: '#991B1B',
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: NatataColors.error,
+  },
+  flowGap: {
+    gap: 16,
+  },
+  methodGrid: {
+    flexDirection: 'row',
+    gap: 9,
+  },
+  methodCard: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#E3ECE9',
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    gap: 4,
+  },
+  methodCardActive: {
+    borderColor: NatataColors.primary,
+    backgroundColor: '#F4FAF8',
+  },
+  methodIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 2,
+  },
+  methodTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: NatataColors.textPrimary,
+  },
+  methodSub: {
+    fontSize: 10,
+    fontWeight: '600',
+    color: NatataColors.textMuted,
+  },
+  stepSection: {
+    gap: 9,
+  },
+  stepHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  stepNumBadge: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: NatataColors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepNumText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  stepTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: NatataColors.textPrimary,
   },
   loadingRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 8,
     paddingVertical: 10,
   },
   loadingText: {
@@ -353,119 +595,148 @@ const styles = StyleSheet.create({
     color: NatataColors.textSecondary,
   },
   activeList: {
-    gap: 10,
+    gap: 8,
   },
   activeSessionCard: {
-    backgroundColor: NatataColors.primarySoft,
-    borderRadius: NatataRadius.lg,
-    borderWidth: 1,
-    borderColor: NatataColors.primarySoftBorder,
-    padding: NatataSpacing.md,
-    gap: 4,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderColor: '#E3ECE9',
+    padding: 13,
+    gap: 5,
+  },
+  activeSessionCardSelected: {
+    borderColor: NatataColors.primary,
+    backgroundColor: '#F4FAF8',
   },
   sessionTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 4,
   },
-  sessionTag: {
-    backgroundColor: NatataColors.surface,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+  liveTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: NatataColors.primarySoft,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
     borderRadius: NatataRadius.full,
   },
-  sessionTagText: {
-    fontSize: 11,
-    fontWeight: '700',
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: NatataColors.primary,
+  },
+  liveTagText: {
+    fontSize: 10.5,
+    fontWeight: '800',
     color: NatataColors.primaryDeep,
   },
+  doneChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: NatataColors.successSoft,
+    paddingHorizontal: 8,
+    paddingVertical: 2.5,
+    borderRadius: NatataRadius.full,
+  },
   doneLabel: {
-    fontSize: 11.5,
+    fontSize: 10.5,
     fontWeight: '800',
     color: NatataColors.success,
   },
   sessionTitle: {
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '800',
     color: NatataColors.textPrimary,
   },
   sessionMeta: {
-    fontSize: 12.5,
+    fontSize: 11.5,
     color: NatataColors.textSecondary,
-  },
-  sessionActionsRow: {
-    flexDirection: 'row',
-    marginTop: 8,
-  },
-  sessionActionBtn: {
-    borderRadius: NatataRadius.md,
-    borderColor: NatataColors.primary,
   },
   neutralSessionCard: {
-    backgroundColor: NatataColors.background,
-    borderRadius: NatataRadius.lg,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: NatataColors.border,
-    padding: NatataSpacing.md,
-    gap: 4,
-  },
-  neutralTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: NatataColors.textPrimary,
+    borderColor: '#E3ECE9',
+    padding: 12,
   },
   neutralSub: {
-    fontSize: 12.5,
-    lineHeight: 18,
+    flex: 1,
+    fontSize: 12,
     color: NatataColors.textSecondary,
-  },
-  inputLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: NatataColors.textPrimary,
-    marginBottom: 6,
-  },
-  input: {
-    backgroundColor: NatataColors.surface,
-    fontSize: 14,
+    lineHeight: 17,
   },
   inputOutline: {
-    borderRadius: NatataRadius.md,
-    borderColor: NatataColors.border,
+    borderRadius: 14,
+  },
+  input: {
+    backgroundColor: '#FFFFFF',
+    fontSize: 14.5,
+    fontWeight: '700',
   },
   primaryBtn: {
-    borderRadius: NatataRadius.md,
-    backgroundColor: NatataColors.primary,
-    paddingVertical: 3,
-  },
-  outlineBtn: {
-    borderRadius: NatataRadius.md,
-    borderColor: NatataColors.primary,
+    borderRadius: NatataRadius.full,
+    marginTop: 2,
   },
   successBox: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: '#D6EBE6',
+    padding: 22,
     alignItems: 'center',
-    paddingVertical: NatataSpacing.lg,
-    gap: 10,
+    gap: 8,
   },
   successIconCircle: {
     width: 72,
     height: 72,
     borderRadius: 36,
-    backgroundColor: NatataColors.primarySoft,
+    backgroundColor: NatataColors.successSoft,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 4,
   },
   successTitle: {
-    fontSize: 19,
+    fontSize: 18,
     fontWeight: '800',
     color: NatataColors.textPrimary,
   },
   successDesc: {
-    fontSize: 13.5,
+    fontSize: 13,
     color: NatataColors.textSecondary,
     textAlign: 'center',
-    marginBottom: 8,
+    lineHeight: 19,
+  },
+  successTimePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: NatataColors.primarySoft,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: NatataRadius.full,
+    marginTop: 2,
+  },
+  successTimeText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: NatataColors.primaryDeep,
+  },
+  successBtnRow: {
+    flexDirection: 'row',
+    gap: 10,
+    width: '100%',
+    marginTop: 10,
+  },
+  successBtn: {
+    flex: 1,
+    borderRadius: NatataRadius.full,
   },
 });

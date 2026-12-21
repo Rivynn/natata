@@ -22,6 +22,7 @@ export default function TabsLayout() {
         )}
         screenOptions={{
           headerShown: false,
+          animation: 'shift',
         }}
       >
         <Tabs.Screen name="index" options={{ title: 'Beranda' }} />

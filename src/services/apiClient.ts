@@ -14,6 +14,66 @@ export const apiClient = axios.create({
   },
 });
 
+interface RetryableRequestConfig extends InternalAxiosRequestConfig {
+  _retry?: boolean;
+}
+
+let activeRefreshPromise: Promise<string | null> | null = null;
+
+async function performTokenRefresh(): Promise<string | null> {
+  if (activeRefreshPromise) {
+    return activeRefreshPromise;
+  }
+
+  activeRefreshPromise = (async () => {
+    try {
+      const refreshToken = await tokenStorage.getRefreshToken();
+      if (!refreshToken) return null;
+
+      const res = await axios.post<{
+        success?: boolean;
+        data?: {
+          accessToken?: string;
+          token?: string;
+          refreshToken?: string;
+        };
+      }>(
+        `${ENV.API_URL}/auth/refresh`,
+        {
+          refreshToken,
+          clientType: 'mobile',
+        },
+        {
+          timeout: 12000,
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+        }
+      );
+
+      const newAccessToken = res.data?.data?.accessToken || res.data?.data?.token;
+      const newRefreshToken = res.data?.data?.refreshToken;
+
+      if (res.data?.success !== false && newAccessToken) {
+        await tokenStorage.setToken(newAccessToken);
+        if (newRefreshToken) {
+          await tokenStorage.setRefreshToken(newRefreshToken);
+        }
+        return newAccessToken;
+      }
+
+      return null;
+    } catch {
+      return null;
+    } finally {
+      activeRefreshPromise = null;
+    }
+  })();
+
+  return activeRefreshPromise;
+}
+
 function extractCookieToken(rawSetCookie: string | string[] | undefined): {
   token?: string;
   cookieHeader?: string;
@@ -25,7 +85,6 @@ function extractCookieToken(rawSetCookie: string | string[] | undefined): {
   let token: string | undefined;
 
   for (const raw of cookieParts) {
-    // Beberapa runtime menggabungkan Set-Cookie dengan koma
     const segments = raw.split(/,(?=[^;]+=[^;]+)/);
     for (const segment of segments) {
       const firstPair = segment.split(';')[0]?.trim();
@@ -55,7 +114,6 @@ apiClient.interceptors.request.use(
       config.headers.Authorization = `Bearer ${token}`;
     }
 
-    // Pada platform native (Android/iOS), teruskan cookie sesi secara eksplisit jika tersimpan
     if (Platform.OS !== 'web' && sessionCookie) {
       config.headers.Cookie = sessionCookie;
     }
@@ -81,7 +139,25 @@ apiClient.interceptors.response.use(
     return response;
   },
   async (error: AxiosError<{ message?: string }>) => {
-    if (error.response?.status === 401) {
+    const originalConfig = error.config as RetryableRequestConfig | undefined;
+    const reqUrl = originalConfig?.url || '';
+    const isAuthEndpoint =
+      reqUrl.includes('/auth/login') ||
+      reqUrl.includes('/auth/refresh') ||
+      reqUrl.includes('/auth/register');
+
+    if (
+      error.response?.status === 401 &&
+      originalConfig &&
+      !originalConfig._retry &&
+      !isAuthEndpoint
+    ) {
+      originalConfig._retry = true;
+      const refreshedToken = await performTokenRefresh();
+      if (refreshedToken) {
+        originalConfig.headers.Authorization = `Bearer ${refreshedToken}`;
+        return apiClient(originalConfig);
+      }
       await tokenStorage.clearAll();
     }
 
@@ -89,7 +165,10 @@ apiClient.interceptors.response.use(
   }
 );
 
-export function getApiErrorMessage(error: unknown, fallback = 'Terjadi kesalahan koneksi.'): string {
+export function getApiErrorMessage(
+  error: unknown,
+  fallback = 'Terjadi kesalahan koneksi.'
+): string {
   if (axios.isAxiosError(error)) {
     const serverMessage = error.response?.data?.message;
     if (typeof serverMessage === 'string' && serverMessage.trim().length > 0) {

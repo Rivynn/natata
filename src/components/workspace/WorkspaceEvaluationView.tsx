@@ -1,13 +1,15 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { Alert, Image, Pressable, StyleSheet, View } from 'react-native';
+import { Image, Pressable, StyleSheet, View } from 'react-native';
 import { Button, Surface, Text, TextInput } from 'react-native-paper';
 
 import { NatataColors, NatataRadius, NatataSpacing } from '@/constants/theme';
+import { apiClient } from '@/services/apiClient';
 import { participantService } from '@/services/participantService';
-import { useUiStore } from '@/store/uiStore';
+import { natataAlert, useUiStore } from '@/store/uiStore';
 import type {
+  ApiResponse,
   InstructorEvaluationItemDTO,
   ParticipantEvaluationsPageDTO,
 } from '@/types/api.types';
@@ -17,11 +19,47 @@ interface WorkspaceEvaluationViewProps {
   data: ParticipantEvaluationsPageDTO;
 }
 
+const RATING_LABELS = ['', 'Kurang', 'Cukup', 'Baik', 'Sangat Baik', 'Luar Biasa!'];
+
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'I';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+function StarRow({
+  value,
+  editable,
+  onChange,
+}: {
+  value: number;
+  editable: boolean;
+  onChange: (n: number) => void;
+}) {
+  return (
+    <View style={styles.starsRow}>
+      {[1, 2, 3, 4, 5].map(star => (
+        <Pressable
+          key={star}
+          onPress={() => editable && onChange(star)}
+          style={({ pressed }) => [pressed && { transform: [{ scale: 1.15 }] }]}
+          hitSlop={6}
+        >
+          <MaterialCommunityIcons
+            name={star <= value ? 'star' : 'star-outline'}
+            size={30}
+            color={star <= value ? '#F59E0B' : '#CBD5E1'}
+          />
+        </Pressable>
+      ))}
+      <View style={styles.ratingLabelPill}>
+        <Text style={styles.ratingLabelText}>
+          {value}/5 • {RATING_LABELS[value] || ''}
+        </Text>
+      </View>
+    </View>
+  );
 }
 
 function InstructorReviewCard({
@@ -63,7 +101,7 @@ function InstructorReviewCard({
       });
     },
     onError: error => {
-      Alert.alert(
+      natataAlert.error(
         'Gagal Mengirim Ulasan',
         error instanceof Error ? error.message : 'Terjadi kesalahan saat menyimpan ulasan.'
       );
@@ -75,13 +113,15 @@ function InstructorReviewCard({
   return (
     <Surface style={styles.card} elevation={0}>
       <View style={styles.instRow}>
-        {instructor.avatarUrl ? (
-          <Image source={{ uri: instructor.avatarUrl }} style={styles.avatar} />
-        ) : (
-          <View style={styles.avatarPlaceholder}>
-            <Text style={styles.avatarText}>{getInitials(instructor.fullName)}</Text>
-          </View>
-        )}
+        <View style={styles.avatarRing}>
+          {instructor.avatarUrl ? (
+            <Image source={{ uri: instructor.avatarUrl }} style={styles.avatar} />
+          ) : (
+            <View style={styles.avatarPlaceholder}>
+              <Text style={styles.avatarText}>{getInitials(instructor.fullName)}</Text>
+            </View>
+          )}
+        </View>
 
         <View style={styles.instMeta}>
           <View style={styles.instNameRow}>
@@ -90,7 +130,12 @@ function InstructorReviewCard({
             </Text>
             {hasRated ? (
               <View style={styles.doneBadge}>
-                <Text style={styles.doneBadgeText}>Sudah Diulas</Text>
+                <MaterialCommunityIcons
+                  name="check-circle"
+                  size={12}
+                  color={NatataColors.success}
+                />
+                <Text style={styles.doneBadgeText}>Diulas</Text>
               </View>
             ) : null}
           </View>
@@ -101,23 +146,8 @@ function InstructorReviewCard({
         </View>
       </View>
 
-      <Text style={styles.fieldLabel}>Penilaian Bintang</Text>
-      <View style={styles.starsRow}>
-        {[1, 2, 3, 4, 5].map(star => (
-          <Pressable
-            key={star}
-            onPress={() => canEvaluate && setRating(star)}
-            hitSlop={6}
-          >
-            <MaterialCommunityIcons
-              name={star <= rating ? 'star' : 'star-outline'}
-              size={30}
-              color={star <= rating ? '#F59E0B' : NatataColors.border}
-            />
-          </Pressable>
-        ))}
-        <Text style={styles.ratingNum}>{rating}/5</Text>
-      </View>
+      <Text style={styles.fieldLabel}>Penilaian Pengajaran</Text>
+      <StarRow value={rating} editable={canEvaluate} onChange={setRating} />
 
       <TextInput
         mode="outlined"
@@ -125,7 +155,7 @@ function InstructorReviewCard({
         value={title}
         onChangeText={setTitle}
         editable={canEvaluate}
-        placeholder="Contoh: Penyampaian mudah dipahami"
+        placeholder="Contoh: Penyampaian sangat jelas & interaktif"
         outlineColor={NatataColors.border}
         activeOutlineColor={NatataColors.primary}
         style={styles.input}
@@ -153,8 +183,9 @@ function InstructorReviewCard({
           disabled={submitMutation.isPending}
           onPress={() => submitMutation.mutate()}
           style={styles.submitBtn}
+          contentStyle={{ height: 44 }}
         >
-          {hasRated ? 'Perbarui Ulasan' : 'Kirim Ulasan Pelatih'}
+          {hasRated ? 'Perbarui Ulasan Pelatih' : 'Kirim Ulasan Pelatih'}
         </Button>
       ) : (
         <Text style={styles.lockedHint}>
@@ -165,36 +196,174 @@ function InstructorReviewCard({
   );
 }
 
+function ProgramEvaluationCard({
+  trainingId,
+  canEvaluate,
+}: {
+  trainingId: string;
+  canEvaluate: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const showNotificationPopup = useUiStore(s => s.showNotificationPopup);
+  const [rating, setRating] = useState(5);
+  const [materialRating, setMaterialRating] = useState(5);
+  const [facilityRating, setFacilityRating] = useState(5);
+  const [title, setTitle] = useState('');
+  const [comment, setComment] = useState('');
+
+  const submitProgramMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiClient.post<ApiResponse<unknown>>(
+        `/participant/trainings/${encodeURIComponent(trainingId)}/learning/evaluations`,
+        {
+          target: 'TRAINING',
+          rating,
+          materialRating,
+          facilityRating,
+          title: title.trim() || null,
+          comment: comment.trim() || null,
+        }
+      );
+      return res.data?.message || 'Evaluasi program pelatihan berhasil disimpan.';
+    },
+    onSuccess: msg => {
+      void queryClient.invalidateQueries({ queryKey: ['workspace-evaluations', trainingId] });
+      showNotificationPopup({
+        title: 'Evaluasi Program Tersimpan',
+        message: msg,
+        variant: 'success',
+        badgeLabel: 'Program',
+      });
+    },
+    onError: err => {
+      natataAlert.error(
+        'Gagal Menyimpan Evaluasi',
+        err instanceof Error ? err.message : 'Silakan coba kembali.'
+      );
+    },
+  });
+
+  return (
+    <Surface style={styles.card} elevation={0}>
+      <View style={styles.programHeader}>
+        <View style={styles.programIconBox}>
+          <MaterialCommunityIcons name="school-outline" size={20} color="#7C3AED" />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.programTitle}>Evaluasi Program Pelatihan</Text>
+          <Text style={styles.programSub}>
+            Bantu kami meningkatkan kualitas materi & fasilitas pelatihan
+          </Text>
+        </View>
+      </View>
+
+      <Text style={styles.fieldLabel}>Kepuasan Keseluruhan</Text>
+      <StarRow value={rating} editable={canEvaluate} onChange={setRating} />
+
+      <Text style={styles.fieldLabel}>Kualitas Materi & Modul</Text>
+      <StarRow value={materialRating} editable={canEvaluate} onChange={setMaterialRating} />
+
+      <Text style={styles.fieldLabel}>Fasilitas & Penyelenggaraan</Text>
+      <StarRow value={facilityRating} editable={canEvaluate} onChange={setFacilityRating} />
+
+      <TextInput
+        mode="outlined"
+        label="Ringkasan Pengalaman (Opsional)"
+        value={title}
+        onChangeText={setTitle}
+        editable={canEvaluate}
+        placeholder="Contoh: Program sangat bermanfaat untuk usaha"
+        outlineColor={NatataColors.border}
+        activeOutlineColor={NatataColors.primary}
+        style={styles.input}
+      />
+
+      <TextInput
+        mode="outlined"
+        label="Saran & Masukan Program"
+        value={comment}
+        onChangeText={setComment}
+        editable={canEvaluate}
+        multiline
+        numberOfLines={3}
+        placeholder="Tuliskan saran agar pelatihan berikutnya semakin optimal..."
+        outlineColor={NatataColors.border}
+        activeOutlineColor={NatataColors.primary}
+        style={styles.input}
+      />
+
+      {canEvaluate ? (
+        <Button
+          mode="contained"
+          icon="star-check-outline"
+          loading={submitProgramMutation.isPending}
+          disabled={submitProgramMutation.isPending}
+          onPress={() => submitProgramMutation.mutate()}
+          style={[styles.submitBtn, { backgroundColor: '#6D28D9' }]}
+          contentStyle={{ height: 44 }}
+        >
+          Kirim Evaluasi Program
+        </Button>
+      ) : (
+        <Text style={styles.lockedHint}>
+          Evaluasi program terbuka setelah pelatihan selesai.
+        </Text>
+      )}
+    </Surface>
+  );
+}
+
 export function WorkspaceEvaluationView({
   trainingId,
   data,
 }: WorkspaceEvaluationViewProps) {
-  if (data.instructors.length === 0) {
-    return (
-      <Surface style={styles.emptyCard} elevation={0}>
-        <MaterialCommunityIcons
-          name="account-star-outline"
-          size={34}
-          color={NatataColors.textMuted}
-        />
-        <Text style={styles.emptyTitle}>Belum ada data instruktur</Text>
-        <Text style={styles.emptySub}>
-          Daftar instruktur untuk ulasan pelatihan ini akan muncul di sini.
-        </Text>
-      </Surface>
-    );
-  }
+  const ratedCount = data.instructors.filter(i => Boolean(i.existingRating)).length;
 
   return (
     <View style={styles.container}>
-      {data.instructors.map(inst => (
-        <InstructorReviewCard
-          key={inst.trainerProfileId}
-          trainingId={trainingId}
-          instructor={inst}
-          canEvaluate={data.training.canEvaluate}
-        />
-      ))}
+      {/* Hero Ringkasan Evaluasi */}
+      <View style={styles.heroCard}>
+        <View style={styles.heroTop}>
+          <View style={styles.heroIconWrap}>
+            <MaterialCommunityIcons name="star-face" size={22} color="#FDE68A" />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.heroTitle}>Ulasan Pelatih & Program</Text>
+            <Text style={styles.heroSub}>
+              {ratedCount}/{data.instructors.length} instruktur telah Anda ulas
+            </Text>
+          </View>
+        </View>
+      </View>
+
+      {data.instructors.length === 0 ? (
+        <Surface style={styles.emptyCard} elevation={0}>
+          <MaterialCommunityIcons
+            name="account-star-outline"
+            size={34}
+            color={NatataColors.textMuted}
+          />
+          <Text style={styles.emptyTitle}>Belum ada data instruktur</Text>
+          <Text style={styles.emptySub}>
+            Daftar instruktur untuk ulasan pelatihan ini akan muncul di sini.
+          </Text>
+        </Surface>
+      ) : (
+        data.instructors.map(inst => (
+          <InstructorReviewCard
+            key={inst.trainerProfileId}
+            trainingId={trainingId}
+            instructor={inst}
+            canEvaluate={data.training.canEvaluate}
+          />
+        ))
+      )}
+
+      {/* Tahap 2: Evaluasi Program Pelatihan */}
+      <ProgramEvaluationCard
+        trainingId={trainingId}
+        canEvaluate={data.training.canEvaluate}
+      />
     </View>
   );
 }
@@ -203,34 +372,75 @@ const styles = StyleSheet.create({
   container: {
     gap: NatataSpacing.md,
   },
-  card: {
-    backgroundColor: NatataColors.surface,
-    borderRadius: NatataRadius.xl,
+  heroCard: {
+    backgroundColor: '#062B26',
+    borderRadius: 22,
+    padding: 16,
     borderWidth: 1,
-    borderColor: NatataColors.border,
+    borderColor: 'rgba(110, 231, 183, 0.22)',
+  },
+  heroTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  heroIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  heroSub: {
+    fontSize: 12,
+    color: '#CCFBF1',
+    marginTop: 2,
+  },
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: '#E3ECE9',
     padding: NatataSpacing.lg,
     gap: 10,
+    shadowColor: '#0F3D36',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
   },
   instRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 11,
+  },
+  avatarRing: {
+    padding: 2,
+    borderRadius: 26,
+    borderWidth: 1.5,
+    borderColor: NatataColors.primary,
   },
   avatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
   },
   avatarPlaceholder: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
     backgroundColor: NatataColors.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarText: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '800',
     color: NatataColors.primaryDeep,
   },
@@ -240,33 +450,57 @@ const styles = StyleSheet.create({
   instNameRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
   },
   instName: {
-    flex: 1,
-    fontSize: 15,
+    flexShrink: 1,
+    fontSize: 14.5,
     fontWeight: '800',
     color: NatataColors.textPrimary,
   },
   doneBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
     backgroundColor: NatataColors.successSoft,
     paddingHorizontal: 8,
-    paddingVertical: 2,
+    paddingVertical: 2.5,
     borderRadius: NatataRadius.full,
   },
   doneBadgeText: {
     fontSize: 10.5,
-    fontWeight: '700',
+    fontWeight: '800',
     color: NatataColors.success,
   },
   instSub: {
     fontSize: 12,
     color: NatataColors.textSecondary,
-    marginTop: 1,
+    marginTop: 2,
+  },
+  programHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  programIconBox: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    backgroundColor: '#EDE9FE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  programTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: NatataColors.textPrimary,
+  },
+  programSub: {
+    fontSize: 12,
+    color: NatataColors.textSecondary,
   },
   fieldLabel: {
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '700',
     color: NatataColors.textSecondary,
     marginTop: 4,
@@ -274,21 +508,27 @@ const styles = StyleSheet.create({
   starsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 4,
+    flexWrap: 'wrap',
   },
-  ratingNum: {
+  ratingLabelPill: {
     marginLeft: 6,
-    fontSize: 13.5,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: NatataRadius.full,
+  },
+  ratingLabelText: {
+    fontSize: 11,
     fontWeight: '800',
-    color: NatataColors.textPrimary,
+    color: '#B45309',
   },
   input: {
-    backgroundColor: NatataColors.surface,
+    backgroundColor: '#FFFFFF',
     fontSize: 13.5,
   },
   submitBtn: {
-    borderRadius: NatataRadius.md,
-    backgroundColor: NatataColors.primary,
+    borderRadius: NatataRadius.full,
     marginTop: 4,
   },
   lockedHint: {
@@ -297,23 +537,22 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
   },
   emptyCard: {
-    backgroundColor: NatataColors.surface,
-    borderRadius: NatataRadius.xl,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
     borderWidth: 1,
-    borderColor: NatataColors.border,
-    padding: NatataSpacing.xl,
+    borderColor: '#E3ECE9',
+    padding: 28,
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
   emptyTitle: {
     fontSize: 15,
-    fontWeight: '700',
+    fontWeight: '800',
     color: NatataColors.textPrimary,
-    marginTop: 4,
   },
   emptySub: {
-    fontSize: 13,
-    color: NatataColors.textMuted,
+    fontSize: 12.5,
+    color: NatataColors.textSecondary,
     textAlign: 'center',
   },
 });

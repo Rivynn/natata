@@ -51,12 +51,39 @@ export function WorkspaceScheduleView({ sessions }: WorkspaceScheduleViewProps) 
     );
   }
 
+  const attendedCount = sessions.filter(
+    s => s.userAttendance?.status === 'PRESENT' || s.userAttendance?.status === 'LATE'
+  ).length;
+  const totalMaterials = sessions.reduce(
+    (sum, s) => sum + s.materials.filter(m => m.type !== 'BREAK').length,
+    0
+  );
+
   return (
     <View style={styles.container}>
+      {/* Deep-Emerald Schedule Summary Hero */}
+      <View style={styles.heroBanner}>
+        <View style={styles.heroStatCell}>
+          <Text style={styles.heroStatNum}>{sessions.length}</Text>
+          <Text style={styles.heroStatLabel}>Total Sesi</Text>
+        </View>
+        <View style={styles.heroStatDiv} />
+        <View style={styles.heroStatCell}>
+          <Text style={styles.heroStatNum}>{attendedCount}</Text>
+          <Text style={styles.heroStatLabel}>Sudah Hadir</Text>
+        </View>
+        <View style={styles.heroStatDiv} />
+        <View style={styles.heroStatCell}>
+          <Text style={styles.heroStatNum}>{totalMaterials}</Text>
+          <Text style={styles.heroStatLabel}>Topik Materi</Text>
+        </View>
+      </View>
+
       {sessions.map(session => {
         const badge = getSessionStatusMeta(session);
         return (
           <Surface key={session.id} style={styles.card} elevation={0}>
+            <View style={[styles.cardAccentLine, { backgroundColor: badge.fg }]} />
             <View style={styles.cardTopRow}>
               <View style={styles.sesNumberPill}>
                 <Text style={styles.sesNumberText}>Sesi {session.sessionNumber}</Text>
@@ -139,13 +166,58 @@ const styles = StyleSheet.create({
   container: {
     gap: NatataSpacing.md,
   },
-  card: {
-    backgroundColor: NatataColors.surface,
-    borderRadius: NatataRadius.xl,
+  heroBanner: {
+    backgroundColor: '#062B26',
+    borderRadius: 20,
+    paddingVertical: 14,
+    paddingHorizontal: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
     borderWidth: 1,
-    borderColor: NatataColors.border,
+    borderColor: 'rgba(110, 231, 183, 0.22)',
+  },
+  heroStatCell: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 2,
+  },
+  heroStatNum: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  heroStatLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#CCFBF1',
+  },
+  heroStatDiv: {
+    width: 1,
+    height: 26,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+  },
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: '#E3ECE9',
     padding: NatataSpacing.lg,
     gap: 8,
+    overflow: 'hidden',
+    shadowColor: '#0F3D36',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  cardAccentLine: {
+    position: 'absolute',
+    top: 0,
+    left: 20,
+    right: 20,
+    height: 3,
+    borderBottomLeftRadius: 3,
+    borderBottomRightRadius: 3,
   },
   cardTopRow: {
     flexDirection: 'row',

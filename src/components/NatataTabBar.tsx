@@ -49,6 +49,81 @@ const TAB_CONFIG: Record<
   },
 };
 
+interface AnimatedTabItemProps {
+  label: string;
+  activeIcon: keyof typeof MaterialCommunityIcons.glyphMap;
+  inactiveIcon: keyof typeof MaterialCommunityIcons.glyphMap;
+  isFocused: boolean;
+  onPress: () => void;
+}
+
+function AnimatedTabItem({
+  label,
+  activeIcon,
+  inactiveIcon,
+  isFocused,
+  onPress,
+}: AnimatedTabItemProps) {
+  const focusAnim = useRef(new Animated.Value(isFocused ? 1 : 0)).current;
+
+  useEffect(() => {
+    Animated.spring(focusAnim, {
+      toValue: isFocused ? 1 : 0,
+      friction: 7,
+      tension: 95,
+      useNativeDriver: true,
+    }).start();
+  }, [isFocused, focusAnim]);
+
+  const iconScale = focusAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1.14],
+  });
+  const iconTranslateY = focusAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, -2],
+  });
+  const pillScale = focusAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.65, 1],
+  });
+
+  return (
+    <Pressable onPress={onPress} style={styles.tabItem} hitSlop={6}>
+      <View style={styles.tabIconWrap}>
+        <Animated.View
+          style={[
+            styles.tabActivePill,
+            {
+              opacity: focusAnim,
+              transform: [{ scale: pillScale }],
+            },
+          ]}
+        />
+        <Animated.View
+          style={{
+            transform: [{ scale: iconScale }, { translateY: iconTranslateY }],
+          }}
+        >
+          <MaterialCommunityIcons
+            name={isFocused ? activeIcon : inactiveIcon}
+            size={22}
+            color={isFocused ? NatataColors.primaryDeep : NatataColors.textMuted}
+          />
+        </Animated.View>
+      </View>
+      <Text
+        style={[
+          styles.tabLabel,
+          isFocused ? styles.tabLabelActive : styles.tabLabelInactive,
+        ]}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
 export function NatataTabBar({
   state,
   emitter,
@@ -138,26 +213,14 @@ export function NatataTabBar({
     };
 
     return (
-      <Pressable
+      <AnimatedTabItem
         key={route.key}
+        label={cfg.label}
+        activeIcon={cfg.activeIcon}
+        inactiveIcon={cfg.inactiveIcon}
+        isFocused={isFocused}
         onPress={onPress}
-        style={styles.tabItem}
-        hitSlop={6}
-      >
-        <MaterialCommunityIcons
-          name={isFocused ? cfg.activeIcon : cfg.inactiveIcon}
-          size={23}
-          color={isFocused ? NatataColors.primary : NatataColors.textMuted}
-        />
-        <Text
-          style={[
-            styles.tabLabel,
-            isFocused ? styles.tabLabelActive : styles.tabLabelInactive,
-          ]}
-        >
-          {cfg.label}
-        </Text>
-      </Pressable>
+      />
     );
   };
 
@@ -361,20 +424,23 @@ export function NatataTabBar({
 
 const styles = StyleSheet.create({
   barWrapper: {
-    backgroundColor: NatataColors.surface,
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
     borderTopWidth: 1,
-    borderTopColor: NatataColors.border,
-    paddingTop: 8,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: -4 },
-    shadowOpacity: 0.05,
-    shadowRadius: 12,
-    elevation: 10,
+    borderColor: '#E3EEEA',
+    paddingTop: 10,
+    paddingHorizontal: 6,
+    shadowColor: '#062B26',
+    shadowOffset: { width: 0, height: -8 },
+    shadowOpacity: 0.09,
+    shadowRadius: 18,
+    elevation: 14,
   },
   barRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    height: 54,
+    height: 56,
   },
   tabItem: {
     flex: 1,
@@ -383,60 +449,61 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   tabLabel: {
-    fontSize: 11.5,
+    fontSize: 11,
+    letterSpacing: 0.1,
   },
   tabLabelActive: {
-    color: NatataColors.primary,
-    fontWeight: '700',
+    color: NatataColors.primaryDeep,
+    fontWeight: '800',
   },
   tabLabelInactive: {
     color: NatataColors.textMuted,
-    fontWeight: '500',
+    fontWeight: '600',
   },
   centerSlot: {
-    width: 76,
+    width: 78,
     alignItems: 'center',
     justifyContent: 'center',
   },
   centerOuterRing: {
-    marginTop: -28,
-    width: 66,
-    height: 66,
-    borderRadius: 33,
-    backgroundColor: NatataColors.primarySoft,
-    borderWidth: 2,
-    borderColor: NatataColors.primarySoftBorder,
+    marginTop: -32,
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: NatataColors.primary,
+    borderWidth: 3.5,
+    borderColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: NatataColors.primaryDark,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.22,
-    shadowRadius: 10,
-    elevation: 8,
+    shadowColor: NatataColors.primaryDeep,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.34,
+    shadowRadius: 14,
+    elevation: 10,
   },
   centerOuterRingActive: {
-    width: 66,
-    height: 66,
-    borderRadius: 33,
-    backgroundColor: NatataColors.primarySoft,
-    borderWidth: 2.5,
-    borderColor: NatataColors.primary,
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: NatataColors.primaryDeep,
+    borderWidth: 3.5,
+    borderColor: '#A7F3D0',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
-    shadowRadius: 12,
-    elevation: 12,
+    shadowColor: NatataColors.primaryDeep,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.38,
+    shadowRadius: 16,
+    elevation: 14,
   },
   centerInnerCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: NatataColors.surface,
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 9,
+    padding: 8,
   },
   centerLogo: {
     width: '100%',
@@ -488,5 +555,19 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: NatataColors.textPrimary,
+  },
+  tabIconWrap: {
+    width: 44,
+    height: 30,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  tabActivePill: {
+    position: 'absolute',
+    width: 44,
+    height: 28,
+    borderRadius: NatataRadius.full,
+    backgroundColor: NatataColors.primarySoft,
   },
 });

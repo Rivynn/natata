@@ -3,9 +3,11 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { router } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -48,6 +50,37 @@ export default function UniversalScannerScreen() {
   const [scanState, setScanState] = useState<ScanState>({ phase: 'SCANNING' });
 
   const lockRef = useRef(false);
+  const laserAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!permission?.granted || scanState.phase !== 'SCANNING') {
+      laserAnim.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(laserAnim, {
+          toValue: 1,
+          duration: 1900,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(laserAnim, {
+          toValue: 0,
+          duration: 1900,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [permission?.granted, scanState.phase, laserAnim]);
+
+  const laserTranslateY = laserAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [16, 224],
+  });
 
   const openWebDocument = async (url: string, title: string, subtitle: string) => {
     setScanState({ phase: 'WEB_OPENED', title, subtitle, url });
@@ -244,15 +277,36 @@ export default function UniversalScannerScreen() {
         {/* Center Viewfinder */}
         {permission?.granted && scanState.phase === 'SCANNING' ? (
           <View style={styles.centerGuide} pointerEvents="none">
+            <View style={styles.capabilityRow}>
+              {[
+                { icon: 'calendar-check-outline' as const, label: 'Absensi' },
+                { icon: 'certificate-outline' as const, label: 'Sertifikat' },
+                { icon: 'draw-pen' as const, label: 'TTD Pelatih' },
+              ].map(cap => (
+                <View key={cap.label} style={styles.capabilityChip}>
+                  <MaterialCommunityIcons name={cap.icon} size={13} color="#6EE7B7" />
+                  <Text style={styles.capabilityText}>{cap.label}</Text>
+                </View>
+              ))}
+            </View>
+
             <View style={styles.viewfinderBox}>
+              <View style={styles.viewfinderInnerFrame} />
+              <Animated.View
+                style={[
+                  styles.laserBeam,
+                  { transform: [{ translateY: laserTranslateY }] },
+                ]}
+              />
               <View style={[styles.corner, styles.cornerTL]} />
               <View style={[styles.corner, styles.cornerTR]} />
               <View style={[styles.corner, styles.cornerBL]} />
               <View style={[styles.corner, styles.cornerBR]} />
             </View>
             <View style={styles.hintPill}>
+              <MaterialCommunityIcons name="auto-fix" size={14} color="#6EE7B7" />
               <Text style={styles.hintText}>
-                Arahkan kamera ke QR Code — sistem mendeteksi jenisnya otomatis
+                Arahkan ke QR Code — deteksi otomatis & instan
               </Text>
             </View>
           </View>
@@ -533,15 +587,56 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 18,
   },
+  capabilityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  capabilityChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(6, 26, 22, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(110, 231, 183, 0.32)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: NatataRadius.full,
+  },
+  capabilityText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#ECFDF5',
+  },
   viewfinderBox: {
-    width: 230,
-    height: 230,
+    width: 244,
+    height: 244,
     position: 'relative',
+  },
+  viewfinderInnerFrame: {
+    ...StyleSheet.absoluteFill,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
+    backgroundColor: 'rgba(15, 157, 138, 0.05)',
+  },
+  laserBeam: {
+    position: 'absolute',
+    left: 14,
+    right: 14,
+    top: 0,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: '#34D399',
+    shadowColor: '#34D399',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.95,
+    shadowRadius: 10,
   },
   corner: {
     position: 'absolute',
-    width: 34,
-    height: 34,
+    width: 36,
+    height: 36,
     borderColor: '#34D399',
   },
   cornerTL: {
@@ -573,11 +668,16 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 14,
   },
   hintPill: {
-    backgroundColor: 'rgba(10, 19, 17, 0.72)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(6, 26, 22, 0.78)',
+    borderWidth: 1,
+    borderColor: 'rgba(110, 231, 183, 0.28)',
     paddingHorizontal: 14,
-    paddingVertical: 7,
+    paddingVertical: 8,
     borderRadius: NatataRadius.full,
-    maxWidth: '88%',
+    maxWidth: '90%',
   },
   hintText: {
     fontSize: 12,

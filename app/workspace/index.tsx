@@ -1,9 +1,11 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Image,
   Pressable,
   RefreshControl,
@@ -14,6 +16,7 @@ import {
 import { ProgressBar, Surface, Text } from 'react-native-paper';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { AnimatedSceneArt } from '@/components/AnimatedSceneArt';
 import { WorkspaceErrorState } from '@/components/workspace/WorkspaceErrorState';
 import { WorkspaceSwitcherModal } from '@/components/workspace/WorkspaceSwitcherModal';
 import { NatataColors, NatataRadius, NatataSpacing } from '@/constants/theme';
@@ -61,6 +64,54 @@ export default function WorkspaceHubScreen() {
   const storedId = useUiStore(s => s.activeWorkspaceTrainingId);
   const setActiveWorkspaceTrainingId = useUiStore(s => s.setActiveWorkspaceTrainingId);
   const [switcherVisible, setSwitcherVisible] = useState(false);
+
+  const heroEnterAnim = useRef(new Animated.Value(0)).current;
+  const shimmerAnim = useRef(new Animated.Value(0)).current;
+  const barFillAnim = useRef(new Animated.Value(0)).current;
+  const barGlowAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.spring(heroEnterAnim, {
+      toValue: 1,
+      friction: 8,
+      tension: 55,
+      useNativeDriver: true,
+    }).start();
+
+    const shimmerLoop = Animated.loop(
+      Animated.sequence([
+        Animated.delay(1800),
+        Animated.timing(shimmerAnim, {
+          toValue: 1,
+          duration: 1600,
+          easing: Easing.inOut(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(shimmerAnim, {
+          toValue: 0,
+          duration: 0,
+          useNativeDriver: true,
+        }),
+        Animated.delay(2400),
+      ])
+    );
+
+    const barGlowLoop = Animated.loop(
+      Animated.timing(barGlowAnim, {
+        toValue: 1,
+        duration: 1900,
+        easing: Easing.inOut(Easing.ease),
+        useNativeDriver: true,
+      })
+    );
+
+    shimmerLoop.start();
+    barGlowLoop.start();
+    return () => {
+      shimmerLoop.stop();
+      barGlowLoop.stop();
+    };
+  }, [heroEnterAnim, shimmerAnim, barGlowAnim]);
 
   const enrollmentsQuery = useQuery({
     queryKey: ['participant-enrollments'],
@@ -427,8 +478,28 @@ export default function WorkspaceHubScreen() {
   const progressRatio = workspace
     ? Math.max(0, Math.min(1, workspace.participant.progressPercent / 100))
     : 0;
+
+  useEffect(() => {
+    Animated.timing(barFillAnim, {
+      toValue: progressRatio,
+      duration: 850,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+  }, [progressRatio, barFillAnim]);
+
   const activeAttSession = attendance?.activeSession;
   const hasCheckedInActive = Boolean(attendance?.myAttendance);
+  const currentEnrollment = useMemo(
+    () => (enrollmentsQuery.data ?? []).find(e => e.id === resolvedTrainingId),
+    [enrollmentsQuery.data, resolvedTrainingId]
+  );
+  const coreMenuItems = useMemo(() => menuItems.slice(0, 4), [menuItems]);
+  const secondaryMenuItems = useMemo(() => menuItems.slice(4), [menuItems]);
+  const shimmerTranslateX = shimmerAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-140, 420],
+  });
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>
@@ -501,10 +572,37 @@ export default function WorkspaceHubScreen() {
             />
           }
         >
-          {/* Premium Hero Card */}
-          <View style={styles.heroCard}>
+          {/* Premium Animated Deep-Emerald Hero Card + 3D Floating Art */}
+          <Animated.View
+            style={[
+              styles.heroCard,
+              {
+                opacity: heroEnterAnim,
+                transform: [
+                  {
+                    translateY: heroEnterAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [14, 0],
+                    }),
+                  },
+                ],
+              },
+            ]}
+          >
             <View style={styles.heroDecoTop} />
             <View style={styles.heroDecoBottom} />
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.heroShimmerBeam,
+                {
+                  transform: [
+                    { translateX: shimmerTranslateX },
+                    { rotate: '22deg' },
+                  ],
+                },
+              ]}
+            />
 
             <View style={styles.heroTopRow}>
               <View style={styles.heroCodePill}>
@@ -515,11 +613,65 @@ export default function WorkspaceHubScreen() {
               <Text style={styles.heroLevel}>{workspace.training.level}</Text>
             </View>
 
-            <Text style={styles.heroTitle}>{workspace.training.title}</Text>
-            <Text style={styles.heroMeta}>
-              {workspace.training.categoryName || 'Pelatihan'} •{' '}
-              {workspace.training.batchLabel || 'Batch Aktif'}
-            </Text>
+            <View style={styles.heroMainSplit}>
+              <View style={{ flex: 1, gap: 4 }}>
+                <Text style={styles.heroTitle}>{workspace.training.title}</Text>
+                <Text style={styles.heroMeta}>
+                  {workspace.training.categoryName || 'Pelatihan'} •{' '}
+                  {workspace.training.batchLabel || 'Batch Aktif'}
+                </Text>
+              </View>
+              <AnimatedSceneArt variant="workspace" size={82} />
+            </View>
+
+            {/* PP Instruktur & Jumlah Peserta di dalam Hero Workspace */}
+            <View style={styles.heroPeopleRow}>
+              <View style={styles.heroInstStack}>
+                {workspace.instructors.slice(0, 3).map((inst, idx) =>
+                  inst.avatarUrl ? (
+                    <Image
+                      key={inst.id}
+                      source={{ uri: inst.avatarUrl }}
+                      style={[
+                        styles.heroInstAvatar,
+                        idx > 0 && { marginLeft: -10 },
+                      ]}
+                    />
+                  ) : (
+                    <View
+                      key={inst.id}
+                      style={[
+                        styles.heroInstFallback,
+                        idx > 0 && { marginLeft: -10 },
+                      ]}
+                    >
+                      <Text style={styles.heroInstInitial}>
+                        {getInitials(inst.fullName)}
+                      </Text>
+                    </View>
+                  )
+                )}
+                <Text style={styles.heroInstLabel} numberOfLines={1}>
+                  {workspace.instructors[0]?.fullName || 'Tim Instruktur'}
+                  {workspace.instructors.length > 1
+                    ? ` +${workspace.instructors.length - 1}`
+                    : ''}
+                </Text>
+              </View>
+
+              <View style={styles.heroCountPill}>
+                <MaterialCommunityIcons
+                  name="account-group-outline"
+                  size={13}
+                  color="#A7F3D0"
+                />
+                <Text style={styles.heroCountText}>
+                  {typeof currentEnrollment?.participantCount === 'number'
+                    ? `${currentEnrollment.participantCount} Peserta`
+                    : `${attendance?.attendedParticipants.length ?? 0} Hadir`}
+                </Text>
+              </View>
+            </View>
 
             <View style={styles.heroProgressBox}>
               <View style={styles.heroProgressRow}>
@@ -531,11 +683,36 @@ export default function WorkspaceHubScreen() {
                   {workspace.participant.progressPercent}%
                 </Text>
               </View>
-              <ProgressBar
-                progress={progressRatio}
-                color="#FFFFFF"
-                style={styles.heroProgressBar}
-              />
+              <View style={styles.animBarTrack}>
+                <Animated.View
+                  style={[
+                    styles.animBarFill,
+                    {
+                      width: barFillAnim.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: ['4%', '100%'],
+                      }),
+                    },
+                  ]}
+                >
+                  <Animated.View
+                    pointerEvents="none"
+                    style={[
+                      styles.animBarGlint,
+                      {
+                        transform: [
+                          {
+                            translateX: barGlowAnim.interpolate({
+                              inputRange: [0, 1],
+                              outputRange: [-50, 260],
+                            }),
+                          },
+                        ],
+                      },
+                    ]}
+                  />
+                </Animated.View>
+              </View>
             </View>
 
             {activeAttSession?.isAttendanceWindowOpen && !hasCheckedInActive ? (
@@ -570,22 +747,105 @@ export default function WorkspaceHubScreen() {
                 />
               </Pressable>
             ) : null}
+          </Animated.View>
+
+          {/* Bento Grid 2-Kolom: Menu Inti Pembelajaran */}
+          <Text style={styles.sectionHeading}>Aktivitas Utama</Text>
+          <View style={styles.bentoGrid}>
+            {coreMenuItems.map(item => (
+              <Pressable
+                key={item.key}
+                style={({ pressed }) => [
+                  styles.bentoCard,
+                  pressed && { transform: [{ scale: 0.96 }], opacity: 0.92 },
+                ]}
+                onPress={item.onPress}
+              >
+                <View
+                  style={[
+                    styles.bentoTopAccent,
+                    { backgroundColor: item.iconColor },
+                  ]}
+                />
+                <View style={styles.bentoTopRow}>
+                  <View
+                    style={[styles.bentoIconWrap, { backgroundColor: item.iconBg }]}
+                  >
+                    <MaterialCommunityIcons
+                      name={item.icon}
+                      size={22}
+                      color={item.iconColor}
+                    />
+                    {item.dotColor ? (
+                      <View
+                        style={[
+                          styles.attentionDot,
+                          { backgroundColor: item.dotColor },
+                        ]}
+                      />
+                    ) : null}
+                  </View>
+                  <View style={styles.bentoArrowCircle}>
+                    <MaterialCommunityIcons
+                      name="arrow-top-right"
+                      size={14}
+                      color={item.iconColor}
+                    />
+                  </View>
+                </View>
+
+                <Text style={styles.bentoTitle} numberOfLines={1}>
+                  {item.title}
+                </Text>
+                <Text style={styles.bentoSub} numberOfLines={2}>
+                  {item.subtitle}
+                </Text>
+
+                {item.badgeText ? (
+                  <View
+                    style={[
+                      styles.bentoBadge,
+                      { backgroundColor: item.badgeBg || NatataColors.surfaceMuted },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.bentoBadgeText,
+                        { color: item.badgeColor || NatataColors.textSecondary },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.badgeText}
+                    </Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            ))}
           </View>
 
-          {/* Menu Workspace Vertikal Premium (Tanpa Tab Geser) */}
-          <Text style={styles.sectionHeading}>Menu Pembelajaran & Layanan</Text>
+          {/* Layanan & Sertifikasi — Floating Interactive Cards */}
+          <Text style={styles.sectionHeading}>Layanan & Sertifikasi</Text>
 
-          <Surface style={styles.menuContainer} elevation={0}>
-            {menuItems.map((item, idx) => (
-              <View key={item.key}>
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.menuRow,
-                    pressed && styles.menuRowPressed,
+          <View style={styles.serviceCardsList}>
+            {secondaryMenuItems.map(item => (
+              <Pressable
+                key={item.key}
+                style={({ pressed }) => [
+                  styles.serviceCard,
+                  pressed && { transform: [{ scale: 0.98 }], opacity: 0.93 },
+                ]}
+                onPress={item.onPress}
+              >
+                <View
+                  style={[
+                    styles.serviceAccentBar,
+                    { backgroundColor: item.iconColor },
                   ]}
-                  onPress={item.onPress}
-                >
-                  <View style={[styles.menuIconWrap, { backgroundColor: item.iconBg }]}>
+                />
+                <View style={styles.serviceInner}>
+                  <View
+                    style={[styles.menuIconWrap, { backgroundColor: item.iconBg }]}
+                  >
                     <MaterialCommunityIcons
                       name={item.icon}
                       size={21}
@@ -593,7 +853,10 @@ export default function WorkspaceHubScreen() {
                     />
                     {item.dotColor ? (
                       <View
-                        style={[styles.attentionDot, { backgroundColor: item.dotColor }]}
+                        style={[
+                          styles.attentionDot,
+                          { backgroundColor: item.dotColor },
+                        ]}
                       />
                     ) : null}
                   </View>
@@ -605,13 +868,19 @@ export default function WorkspaceHubScreen() {
                         <View
                           style={[
                             styles.menuBadge,
-                            { backgroundColor: item.badgeBg || NatataColors.surfaceMuted },
+                            {
+                              backgroundColor:
+                                item.badgeBg || NatataColors.surfaceMuted,
+                            },
                           ]}
                         >
                           <Text
                             style={[
                               styles.menuBadgeText,
-                              { color: item.badgeColor || NatataColors.textSecondary },
+                              {
+                                color:
+                                  item.badgeColor || NatataColors.textSecondary,
+                              },
                             ]}
                           >
                             {item.badgeText}
@@ -624,16 +893,17 @@ export default function WorkspaceHubScreen() {
                     </Text>
                   </View>
 
-                  <MaterialCommunityIcons
-                    name="chevron-right"
-                    size={20}
-                    color={NatataColors.textMuted}
-                  />
-                </Pressable>
-                {idx < menuItems.length - 1 ? <View style={styles.menuDivider} /> : null}
-              </View>
+                  <View style={styles.serviceChevronCircle}>
+                    <MaterialCommunityIcons
+                      name="chevron-right"
+                      size={18}
+                      color={NatataColors.primaryDeep}
+                    />
+                  </View>
+                </View>
+              </Pressable>
             ))}
-          </Surface>
+          </View>
 
           {/* Info Ringkas & Tim Instruktur */}
           <Surface style={styles.infoCard} elevation={0}>
@@ -1065,5 +1335,205 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     color: NatataColors.textSecondary,
     marginTop: 1,
+  },
+  heroShimmerBeam: {
+    position: 'absolute',
+    top: -40,
+    bottom: -40,
+    width: 48,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+  },
+  heroMainSplit: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  heroPeopleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  heroInstStack: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    gap: 6,
+  },
+  heroInstAvatar: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 2,
+    borderColor: '#0F9D8A',
+  },
+  heroInstFallback: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 2,
+    borderColor: '#34D399',
+    backgroundColor: '#064E44',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroInstInitial: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#ECFDF5',
+  },
+  heroInstLabel: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#ECFDF5',
+    marginLeft: 2,
+  },
+  heroCountPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(6, 43, 38, 0.65)',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: NatataRadius.full,
+  },
+  heroCountText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#A7F3D0',
+  },
+  bentoGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 11,
+  },
+  bentoCard: {
+    width: '48.2%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#E3ECE9',
+    padding: 14,
+    gap: 6,
+    shadowColor: '#0F3D36',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.06,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  bentoTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  bentoIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  bentoTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: NatataColors.textPrimary,
+  },
+  bentoSub: {
+    fontSize: 11.5,
+    color: NatataColors.textSecondary,
+    lineHeight: 16,
+    minHeight: 32,
+  },
+  bentoBadge: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 9,
+    paddingVertical: 3.5,
+    borderRadius: NatataRadius.full,
+    marginTop: 2,
+  },
+  bentoBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+  },
+  animBarTrack: {
+    height: 10,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    overflow: 'hidden',
+  },
+  animBarFill: {
+    height: '100%',
+    borderRadius: 999,
+    backgroundColor: '#34D399',
+    overflow: 'hidden',
+  },
+  animBarGlint: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    width: 48,
+    backgroundColor: 'rgba(255, 255, 255, 0.45)',
+  },
+  bentoTopAccent: {
+    position: 'absolute',
+    top: 0,
+    left: 20,
+    right: 20,
+    height: 3,
+    borderBottomLeftRadius: 3,
+    borderBottomRightRadius: 3,
+    opacity: 0.85,
+  },
+  bentoArrowCircle: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: NatataColors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  serviceCardsList: {
+    gap: 10,
+  },
+  serviceCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#E3ECE9',
+    flexDirection: 'row',
+    overflow: 'hidden',
+    shadowColor: '#0F3D36',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  serviceAccentBar: {
+    width: 4,
+  },
+  serviceInner: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 14,
+    gap: 12,
+  },
+  serviceChevronCircle: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: NatataColors.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

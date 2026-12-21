@@ -3,7 +3,7 @@
     "name": "Natata",
     "slug": "rivyn",
     "scheme": "natata",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -12,7 +12,7 @@
     "splash": {
       "image": "./assets/natata-logo.png",
       "resizeMode": "contain",
-      "backgroundColor": "#F6F8F7"
+      "backgroundColor": "#062B26"
     },
     "userInterfaceStyle": "light",
     "ios": {
@@ -26,19 +26,18 @@
       "adaptiveIcon": {
         "backgroundColor": "#F6F8F7",
         "foregroundImage": "./assets/natata-logo.png",
-        "monochromeImage": "./assets/natata-logo.png"
+        "monochromeImage": "./assets/android-icon-monochrome.png"
       },
+      "versionCode": 2,
       "predictiveBackGestureEnabled": false,
       "package": "id.my.natasyadvn.natata",
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.VIBRATE",
-        "android.permission.READ_EXTERNAL_STORAGE",
-        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
-        "android.permission.RECORD_AUDIO"
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ]
     },
     "web": {

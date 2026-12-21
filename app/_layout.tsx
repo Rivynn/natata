@@ -1,15 +1,17 @@
 import { useEffect } from 'react';
-import { Image, StyleSheet, View } from 'react-native';
+import { AppState, View } from 'react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { ActivityIndicator, PaperProvider, Text } from 'react-native-paper';
+import { PaperProvider } from 'react-native-paper';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { NatataColors, natataPaperTheme } from '@/constants/theme';
+import { natataPaperTheme } from '@/constants/theme';
 import { InAppNotificationBanner } from '@/components/InAppNotificationBanner';
 import { IncomingCallOverlay } from '@/components/IncomingCallOverlay';
 import { NatataAlertModal } from '@/components/NatataAlertModal';
+import { NatataSplashScreen } from '@/components/NatataSplashScreen';
+import { realtimeSocket } from '@/services/realtimeSocket';
 import { useAuthStore } from '@/store/authStore';
 
 const queryClient = new QueryClient({
@@ -30,29 +32,38 @@ function RootNavigator() {
     void hydrate();
   }, [hydrate]);
 
+  // Kelola koneksi Unified WebSocket Realtime (Calls, Quiz Sketch, AI Face)
+  useEffect(() => {
+    if (!isAuthenticated) {
+      realtimeSocket.disconnect();
+      return;
+    }
+
+    void realtimeSocket.connect();
+    const appSub = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        void realtimeSocket.connect();
+      }
+    });
+
+    return () => {
+      appSub.remove();
+      realtimeSocket.disconnect();
+    };
+  }, [isAuthenticated]);
+
   if (!isHydrated) {
     return (
-      <View style={styles.splashContainer}>
-        <View style={styles.splashLogoWrap}>
-          <Image
-            source={require('../assets/natata-logo.png')}
-            style={styles.splashLogoImage}
-            resizeMode="contain"
-          />
-        </View>
-        <Text style={styles.splashTitle}>Natata</Text>
-        <Text style={styles.splashSubtitle}>Pendamping Pelatihan Peserta</Text>
-        <ActivityIndicator
-          size="small"
-          color={NatataColors.primary}
-          style={styles.splashSpinner}
-        />
-      </View>
+      <>
+        <StatusBar style="light" />
+        <NatataSplashScreen />
+      </>
     );
   }
 
   return (
     <View style={{ flex: 1 }}>
+      <StatusBar style="dark" />
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="index" />
         <Stack.Protected guard={!isAuthenticated}>
@@ -79,7 +90,6 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
         <PaperProvider theme={natataPaperTheme}>
-          <StatusBar style="dark" />
           <RootNavigator />
           <NatataAlertModal />
         </PaperProvider>
@@ -87,48 +97,3 @@ export default function RootLayout() {
     </SafeAreaProvider>
   );
 }
-
-const styles = StyleSheet.create({
-  splashContainer: {
-    flex: 1,
-    backgroundColor: NatataColors.background,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-  },
-  splashLogoWrap: {
-    width: 84,
-    height: 84,
-    borderRadius: 24,
-    backgroundColor: NatataColors.surface,
-    borderWidth: 1,
-    borderColor: NatataColors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-    padding: 12,
-    shadowColor: NatataColors.primaryDark,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.12,
-    shadowRadius: 12,
-    elevation: 4,
-  },
-  splashLogoImage: {
-    width: '100%',
-    height: '100%',
-  },
-  splashTitle: {
-    fontSize: 24,
-    fontWeight: '800',
-    color: NatataColors.textPrimary,
-    letterSpacing: -0.3,
-  },
-  splashSubtitle: {
-    marginTop: 4,
-    fontSize: 13,
-    color: NatataColors.textSecondary,
-  },
-  splashSpinner: {
-    marginTop: 24,
-  },
-});

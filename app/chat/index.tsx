@@ -204,6 +204,31 @@ export default function ChatListScreen() {
         </View>
       </View>
 
+      {/* Asisten AI Nata Pinned Card */}
+      <Pressable
+        style={({ pressed }) => [styles.aiBanner, pressed && { opacity: 0.9 }]}
+        onPress={() => router.push('/chat/ai-assistant')}
+      >
+        <View style={styles.aiIconBox}>
+          <MaterialCommunityIcons
+            name="star-four-points"
+            size={20}
+            color={NatataColors.primaryDeep}
+          />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.aiBannerTitle}>Nata · Asisten Virtual AI</Text>
+          <Text style={styles.aiBannerSub} numberOfLines={1}>
+            Tanya jadwal, pendaftaran, sertifikat, atau hubungkan ke Admin
+          </Text>
+        </View>
+        <MaterialCommunityIcons
+          name="chevron-right"
+          size={20}
+          color={NatataColors.primaryDeep}
+        />
+      </Pressable>
+
       {/* Room List */}
       {workspaceQuery.isLoading ? (
         <View style={styles.centerBox}>
@@ -524,6 +549,36 @@ const styles = StyleSheet.create({
   },
   filterTextActive: {
     color: NatataColors.primaryDeep,
+  },
+  aiBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    backgroundColor: NatataColors.primarySoft,
+    borderBottomWidth: 1,
+    borderBottomColor: NatataColors.primarySoftBorder,
+    paddingHorizontal: NatataSpacing.lg,
+    paddingVertical: 11,
+  },
+  aiIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: NatataColors.primarySoftBorder,
+  },
+  aiBannerTitle: {
+    fontSize: 13.5,
+    fontWeight: '800',
+    color: NatataColors.primaryDeep,
+  },
+  aiBannerSub: {
+    fontSize: 11.5,
+    color: NatataColors.textSecondary,
+    marginTop: 1,
   },
   listContent: {
     paddingVertical: 6,

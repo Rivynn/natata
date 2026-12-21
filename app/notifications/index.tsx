@@ -1,9 +1,11 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   FlatList,
   Image,
   Pressable,
@@ -13,9 +15,11 @@ import {
 } from 'react-native';
 import { Text } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { NatataColors, NatataRadius, NatataSpacing } from '../../src/constants/theme';
-import { participantService } from '../../src/services/participantService';
-import type { ClientNotificationItem } from '../../src/types/api.types';
+
+import { AnimatedSceneArt } from '@/components/AnimatedSceneArt';
+import { NatataColors, NatataRadius, NatataSpacing } from '@/constants/theme';
+import { participantService } from '@/services/participantService';
+import type { ClientNotificationItem } from '@/types/api.types';
 
 type NotifFilter = 'ALL' | 'UNREAD';
 
@@ -45,6 +49,29 @@ export default function NotificationsScreen() {
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<NotifFilter>('ALL');
 
+  const orbAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(orbAnim, {
+          toValue: 1,
+          duration: 2600,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(orbAnim, {
+          toValue: 0,
+          duration: 2600,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [orbAnim]);
+
   const notifQuery = useQuery({
     queryKey: ['notifications'],
     queryFn: () => participantService.getNotifications(),
@@ -52,6 +79,7 @@ export default function NotificationsScreen() {
 
   const invalidateNotifState = () => {
     void queryClient.invalidateQueries({ queryKey: ['notifications'] });
+    void queryClient.invalidateQueries({ queryKey: ['home-badges'] });
     void queryClient.invalidateQueries({ queryKey: ['header-badges'] });
   };
 
@@ -89,7 +117,11 @@ export default function NotificationsScreen() {
 
     if (href.includes('chat')) {
       router.push('/chat');
-    } else if (href.includes('registration') || href.includes('history') || href.includes('sertif')) {
+    } else if (
+      href.includes('registration') ||
+      href.includes('history') ||
+      href.includes('sertif')
+    ) {
       router.push('/(tabs)/history');
     } else if (href.includes('classes') || href.includes('training')) {
       router.push('/(tabs)/classes');
@@ -100,84 +132,103 @@ export default function NotificationsScreen() {
     }
   };
 
-  return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
-      {/* Top Header */}
-      <View style={styles.header}>
-        <Pressable
-          style={styles.backBtn}
-          onPress={() => router.back()}
-          hitSlop={8}
-        >
-          <MaterialCommunityIcons
-            name="arrow-left"
-            size={20}
-            color={NatataColors.textPrimary}
-          />
-        </Pressable>
+  const orbTranslateY = orbAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, -10],
+  });
 
-        <View style={styles.headerCenter}>
-          <Text style={styles.headerTitle}>Notifikasi</Text>
-          {unreadCount > 0 ? (
-            <View style={styles.unreadCountPill}>
-              <Text style={styles.unreadCountText}>{unreadCount} baru</Text>
-            </View>
-          ) : null}
+  return (
+    <View style={styles.container}>
+      {/* Premium Deep-Emerald Curved Header */}
+      <View style={[styles.heroHeader, { paddingTop: Math.max(insets.top, 12) + 6 }]}>
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.heroOrbA, { transform: [{ translateY: orbTranslateY }] }]}
+        />
+        <View pointerEvents="none" style={styles.heroOrbB} />
+
+        <View style={styles.headerRow}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.glassIconBtn,
+              pressed && { transform: [{ scale: 0.94 }] },
+            ]}
+            onPress={() => router.back()}
+            hitSlop={8}
+          >
+            <MaterialCommunityIcons name="arrow-left" size={20} color="#FFFFFF" />
+          </Pressable>
+
+          <View style={styles.headerCenter}>
+            <Text style={styles.headerTitle}>Notifikasi</Text>
+            {unreadCount > 0 ? (
+              <View style={styles.unreadCountPill}>
+                <View style={styles.unreadPulseDot} />
+                <Text style={styles.unreadCountText}>{unreadCount} baru</Text>
+              </View>
+            ) : (
+              <Text style={styles.headerAllRead}>Semua terbaca</Text>
+            )}
+          </View>
+
+          <Pressable
+            style={({ pressed }) => [
+              styles.markAllBtn,
+              unreadCount === 0 && styles.markAllBtnDisabled,
+              pressed && unreadCount > 0 && { opacity: 0.85 },
+            ]}
+            disabled={unreadCount === 0 || markAllMutation.isPending}
+            onPress={() => markAllMutation.mutate()}
+          >
+            <MaterialCommunityIcons
+              name="check-all"
+              size={15}
+              color={unreadCount > 0 ? '#FFFFFF' : 'rgba(204,251,241,0.45)'}
+            />
+            <Text
+              style={[
+                styles.markAllText,
+                unreadCount === 0 && styles.markAllTextDisabled,
+              ]}
+            >
+              Tandai
+            </Text>
+          </Pressable>
         </View>
 
-        <Pressable
-          style={[
-            styles.markAllBtn,
-            unreadCount === 0 && styles.markAllBtnDisabled,
-          ]}
-          disabled={unreadCount === 0 || markAllMutation.isPending}
-          onPress={() => markAllMutation.mutate()}
-        >
-          <MaterialCommunityIcons
-            name="check-all"
-            size={15}
-            color={unreadCount > 0 ? NatataColors.primaryDeep : NatataColors.textMuted}
-          />
-          <Text
-            style={[
-              styles.markAllText,
-              unreadCount === 0 && styles.markAllTextDisabled,
-            ]}
+        {/* Segmented Filter Bar */}
+        <View style={styles.filterBar}>
+          <Pressable
+            style={[styles.filterPill, filter === 'ALL' && styles.filterPillActive]}
+            onPress={() => setFilter('ALL')}
           >
-            Tandai Semua
-          </Text>
-        </Pressable>
-      </View>
+            <Text
+              style={[
+                styles.filterPillText,
+                filter === 'ALL' && styles.filterPillTextActive,
+              ]}
+            >
+              Semua ({items.length})
+            </Text>
+          </Pressable>
 
-      {/* Filter Pills */}
-      <View style={styles.filterRow}>
-        <Pressable
-          style={[styles.filterPill, filter === 'ALL' && styles.filterPillActive]}
-          onPress={() => setFilter('ALL')}
-        >
-          <Text
+          <Pressable
             style={[
-              styles.filterPillText,
-              filter === 'ALL' && styles.filterPillTextActive,
+              styles.filterPill,
+              filter === 'UNREAD' && styles.filterPillActive,
             ]}
+            onPress={() => setFilter('UNREAD')}
           >
-            Semua ({items.length})
-          </Text>
-        </Pressable>
-
-        <Pressable
-          style={[styles.filterPill, filter === 'UNREAD' && styles.filterPillActive]}
-          onPress={() => setFilter('UNREAD')}
-        >
-          <Text
-            style={[
-              styles.filterPillText,
-              filter === 'UNREAD' && styles.filterPillTextActive,
-            ]}
-          >
-            Belum Dibaca ({unreadCount})
-          </Text>
-        </Pressable>
+            <Text
+              style={[
+                styles.filterPillText,
+                filter === 'UNREAD' && styles.filterPillTextActive,
+              ]}
+            >
+              Belum Dibaca ({unreadCount})
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
       {/* Content */}
@@ -192,7 +243,7 @@ export default function NotificationsScreen() {
           keyExtractor={item => item.id}
           contentContainerStyle={[
             styles.listContent,
-            { paddingBottom: Math.max(insets.bottom, 20) + 12 },
+            { paddingBottom: Math.max(insets.bottom, 20) + 18 },
           ]}
           refreshControl={
             <RefreshControl
@@ -206,20 +257,14 @@ export default function NotificationsScreen() {
           }
           ListEmptyComponent={
             <View style={styles.emptyCard}>
-              <View style={styles.emptyIconWrap}>
-                <MaterialCommunityIcons
-                  name="bell-check-outline"
-                  size={34}
-                  color={NatataColors.primary}
-                />
-              </View>
+              <AnimatedSceneArt variant="learning" size={92} />
               <Text style={styles.emptyTitle}>
                 {filter === 'UNREAD'
-                  ? 'Semua notifikasi sudah dibaca'
+                  ? 'Semua notifikasi sudah dibaca!'
                   : 'Belum ada notifikasi'}
               </Text>
               <Text style={styles.emptySub}>
-                Pembaruan pendaftaran kelas, jadwal sesi, dan pesan baru akan muncul di sini.
+                Pembaruan absensi, jadwal sesi, tugas, nilai, dan pesan kelas akan langsung muncul di sini.
               </Text>
             </View>
           }
@@ -227,75 +272,102 @@ export default function NotificationsScreen() {
             const palette = getAccentPalette(item.avatarColor);
             return (
               <Pressable
-                style={[styles.notifCard, !item.read && styles.notifCardUnread]}
+                style={({ pressed }) => [
+                  styles.notifCard,
+                  !item.read && styles.notifCardUnread,
+                  pressed && { transform: [{ scale: 0.985 }], opacity: 0.94 },
+                ]}
                 onPress={() => handlePressNotification(item)}
               >
-                <View style={styles.notifLeft}>
-                  {item.avatarImage ? (
-                    <Image
-                      source={{ uri: item.avatarImage }}
-                      style={styles.avatarImage}
-                    />
-                  ) : (
-                    <View
-                      style={[styles.avatarIconWrap, { backgroundColor: palette.bg }]}
-                    >
-                      {item.avatarText ? (
-                        <Text style={[styles.avatarInitial, { color: palette.fg }]}>
-                          {item.avatarText}
-                        </Text>
-                      ) : (
-                        <MaterialCommunityIcons
-                          name={palette.icon}
-                          size={20}
-                          color={palette.fg}
-                        />
-                      )}
-                    </View>
-                  )}
-                </View>
-
-                <View style={styles.notifBody}>
-                  <View style={styles.notifTopRow}>
-                    <Text
-                      style={[styles.notifTitle, !item.read && styles.notifTitleUnread]}
-                      numberOfLines={2}
-                    >
-                      {item.title}
-                    </Text>
-                    {!item.read ? <View style={styles.unreadDot} /> : null}
-                  </View>
-
-                  <Text style={styles.notifSubtitle} numberOfLines={3}>
-                    {item.subtitle}
-                  </Text>
-
-                  <View style={styles.notifFooter}>
-                    <Text style={styles.notifTime}>{item.time}</Text>
-                    {item.href ? (
-                      <View style={styles.actionHint}>
-                        <Text style={styles.actionHintText}>Lihat</Text>
-                        <MaterialCommunityIcons
-                          name="chevron-right"
-                          size={14}
-                          color={NatataColors.primaryDeep}
-                        />
-                      </View>
-                    ) : null}
-                  </View>
-                </View>
-
-                <Pressable
-                  style={styles.dismissBtn}
-                  onPress={() => dismissMutation.mutate(item.id)}
-                  hitSlop={8}
-                >
-                  <MaterialCommunityIcons
-                    name="close"
-                    size={16}
-                    color={NatataColors.textMuted}
+                {!item.read ? (
+                  <View
+                    style={[styles.unreadStripe, { backgroundColor: palette.fg }]}
                   />
-                </Pressable>
+                ) : null}
+
+                <View style={styles.notifInner}>
+                  <View style={styles.notifLeft}>
+                    {item.avatarImage ? (
+                      <Image
+                        source={{ uri: item.avatarImage }}
+                        style={styles.avatarImage}
+                      />
+                    ) : (
+                      <View
+                        style={[styles.avatarOuter, { backgroundColor: palette.bg }]}
+                      >
+                        {item.avatarText ? (
+                          <Text style={[styles.avatarInitial, { color: palette.fg }]}>
+                            {item.avatarText}
+                          </Text>
+                        ) : (
+                          <MaterialCommunityIcons
+                            name={palette.icon}
+                            size={20}
+                            color={palette.fg}
+                          />
+                        )}
+                      </View>
+                    )}
+                  </View>
+
+                  <View style={styles.notifBody}>
+                    <View style={styles.notifTopRow}>
+                      <Text
+                        style={[
+                          styles.notifTitle,
+                          !item.read && styles.notifTitleUnread,
+                        ]}
+                        numberOfLines={2}
+                      >
+                        {item.title}
+                      </Text>
+                      {!item.read ? (
+                        <View
+                          style={[styles.unreadDot, { backgroundColor: palette.fg }]}
+                        />
+                      ) : null}
+                    </View>
+
+                    <Text style={styles.notifSubtitle} numberOfLines={3}>
+                      {item.subtitle}
+                    </Text>
+
+                    <View style={styles.notifFooter}>
+                      <View style={styles.timeChip}>
+                        <MaterialCommunityIcons
+                          name="clock-outline"
+                          size={11}
+                          color={NatataColors.textMuted}
+                        />
+                        <Text style={styles.notifTime}>{item.time}</Text>
+                      </View>
+
+                      {item.href ? (
+                        <View style={styles.actionHint}>
+                          <Text style={styles.actionHintText}>Buka</Text>
+                          <MaterialCommunityIcons
+                            name="arrow-right"
+                            size={13}
+                            color={NatataColors.primaryDeep}
+                          />
+                        </View>
+                      ) : null}
+                    </View>
+                  </View>
+
+                  <Pressable
+                    style={styles.dismissBtn}
+                    onPress={() => dismissMutation.mutate(item.id)}
+                    hitSlop={8}
+                  >
+                    <MaterialCommunityIcons
+                      name="close"
+                      size={15}
+                      color={NatataColors.textMuted}
+                    />
+                  </Pressable>
+                </View>
               </Pressable>
             );
           }}
@@ -310,187 +382,137 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: NatataColors.background,
   },
-  header: {
+  heroHeader: {
+    backgroundColor: '#062B26',
+    paddingHorizontal: NatataSpacing.lg,
+    paddingBottom: 18,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 28,
+    overflow: 'hidden',
+    gap: 14,
+    shadowColor: '#062B26',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.2,
+    shadowRadius: 16,
+    elevation: 8,
+  },
+  heroOrbA: {
+    position: 'absolute',
+    top: -40,
+    right: -30,
+    width: 150,
+    height: 150,
+    borderRadius: 75,
+    backgroundColor: 'rgba(16, 185, 129, 0.28)',
+  },
+  heroOrbB: {
+    position: 'absolute',
+    bottom: -55,
+    left: -30,
+    width: 140,
+    height: 140,
+    borderRadius: 70,
+    backgroundColor: 'rgba(94, 234, 212, 0.14)',
+  },
+  headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: NatataSpacing.lg,
-    paddingVertical: 12,
-    backgroundColor: NatataColors.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: NatataColors.border,
+    gap: 10,
   },
-  backBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: NatataColors.background,
+  glassIconBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
     borderWidth: 1,
-    borderColor: NatataColors.border,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   headerCenter: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginLeft: 12,
-    gap: 8,
+    gap: 2,
   },
   headerTitle: {
-    fontSize: 17,
-    fontWeight: '700',
-    color: NatataColors.textPrimary,
+    fontSize: 19,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    letterSpacing: -0.2,
+  },
+  headerAllRead: {
+    fontSize: 11.5,
+    color: 'rgba(204, 251, 241, 0.72)',
   },
   unreadCountPill: {
-    backgroundColor: NatataColors.primarySoft,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    alignSelf: 'flex-start',
+    backgroundColor: 'rgba(52, 211, 153, 0.22)',
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 999,
   },
+  unreadPulseDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#34D399',
+  },
   unreadCountText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: NatataColors.primaryDeep,
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#A7F3D0',
   },
   markAllBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: NatataColors.primarySoft,
+    gap: 5,
+    backgroundColor: 'rgba(15, 157, 138, 0.65)',
+    borderWidth: 1,
+    borderColor: 'rgba(167, 243, 208, 0.35)',
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: NatataRadius.full,
   },
   markAllBtnDisabled: {
-    backgroundColor: NatataColors.surfaceMuted,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderColor: 'rgba(255, 255, 255, 0.12)',
   },
   markAllText: {
     fontSize: 11.5,
-    fontWeight: '600',
-    color: NatataColors.primaryDeep,
-  },
-  markAllTextDisabled: {
-    color: NatataColors.textMuted,
-  },
-  filterRow: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: NatataSpacing.lg,
-    paddingVertical: 10,
-  },
-  filterPill: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 999,
-    backgroundColor: NatataColors.surface,
-    borderWidth: 1,
-    borderColor: NatataColors.border,
-  },
-  filterPillActive: {
-    backgroundColor: NatataColors.primary,
-    borderColor: NatataColors.primary,
-  },
-  filterPillText: {
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: NatataColors.textSecondary,
-  },
-  filterPillTextActive: {
+    fontWeight: '800',
     color: '#FFFFFF',
   },
-  listContent: {
-    paddingHorizontal: NatataSpacing.lg,
-    gap: 10,
+  markAllTextDisabled: {
+    color: 'rgba(204, 251, 241, 0.45)',
   },
-  notifCard: {
+  filterBar: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    backgroundColor: NatataColors.surface,
-    borderRadius: NatataRadius.lg,
-    borderWidth: 1,
-    borderColor: NatataColors.border,
-    padding: 13,
-    gap: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+    borderRadius: 14,
+    padding: 4,
+    gap: 4,
   },
-  notifCardUnread: {
-    backgroundColor: '#F3FBF9',
-    borderColor: '#BCE3DC',
-  },
-  notifLeft: {
-    paddingTop: 2,
-  },
-  avatarImage: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-  },
-  avatarIconWrap: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+  filterPill: {
+    flex: 1,
+    height: 36,
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarInitial: {
-    fontSize: 15,
+  filterPillActive: {
+    backgroundColor: '#FFFFFF',
+  },
+  filterPillText: {
+    fontSize: 12,
     fontWeight: '700',
+    color: 'rgba(204, 251, 241, 0.84)',
   },
-  notifBody: {
-    flex: 1,
-  },
-  notifTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  notifTitle: {
-    flex: 1,
-    fontSize: 14,
-    fontWeight: '600',
-    color: NatataColors.textPrimary,
-    lineHeight: 19,
-  },
-  notifTitleUnread: {
-    fontWeight: '700',
-  },
-  unreadDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: NatataColors.primary,
-  },
-  notifSubtitle: {
-    marginTop: 4,
-    fontSize: 12.8,
-    lineHeight: 18,
-    color: NatataColors.textSecondary,
-  },
-  notifFooter: {
-    marginTop: 8,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  notifTime: {
-    fontSize: 11.5,
-    color: NatataColors.textMuted,
-  },
-  actionHint: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2,
-  },
-  actionHintText: {
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: NatataColors.primaryDeep,
-  },
-  dismissBtn: {
-    padding: 4,
-    marginTop: -2,
-    marginRight: -4,
+  filterPillTextActive: {
+    color: '#062B26',
+    fontWeight: '800',
   },
   centerBox: {
     flex: 1,
@@ -502,35 +524,144 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: NatataColors.textSecondary,
   },
-  emptyCard: {
-    marginTop: 32,
-    backgroundColor: NatataColors.surface,
-    borderRadius: NatataRadius.xl,
-    borderWidth: 1,
-    borderColor: NatataColors.border,
-    padding: 28,
-    alignItems: 'center',
+  listContent: {
+    padding: NatataSpacing.lg,
+    gap: 11,
   },
-  emptyIconWrap: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: NatataColors.primarySoft,
+  notifCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#E5ECE9',
+    flexDirection: 'row',
+    overflow: 'hidden',
+    shadowColor: '#0F3D36',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    elevation: 2,
+  },
+  notifCardUnread: {
+    backgroundColor: '#F7FDFA',
+    borderColor: '#BFECE1',
+  },
+  unreadStripe: {
+    width: 4,
+  },
+  notifInner: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    padding: 14,
+    gap: 12,
+  },
+  notifLeft: {
+    paddingTop: 2,
+  },
+  avatarImage: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
+  },
+  avatarOuter: {
+    width: 42,
+    height: 42,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 14,
+  },
+  avatarInitial: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  notifBody: {
+    flex: 1,
+    gap: 4,
+  },
+  notifTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
+  notifTitle: {
+    flex: 1,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: NatataColors.textPrimary,
+    lineHeight: 18,
+  },
+  notifTitleUnread: {
+    fontWeight: '800',
+  },
+  unreadDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  notifSubtitle: {
+    fontSize: 12.5,
+    color: NatataColors.textSecondary,
+    lineHeight: 17.5,
+  },
+  notifFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 4,
+  },
+  timeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  notifTime: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: NatataColors.textMuted,
+  },
+  actionHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: NatataColors.primarySoft,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: NatataRadius.full,
+  },
+  actionHintText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: NatataColors.primaryDeep,
+  },
+  dismissBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: NatataColors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: '#E5ECE9',
+    padding: 28,
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 20,
   },
   emptyTitle: {
-    fontSize: 15.5,
-    fontWeight: '700',
+    fontSize: 16,
+    fontWeight: '800',
     color: NatataColors.textPrimary,
     textAlign: 'center',
   },
   emptySub: {
-    marginTop: 6,
-    fontSize: 13,
-    lineHeight: 19,
+    fontSize: 12.5,
     color: NatataColors.textSecondary,
     textAlign: 'center',
+    lineHeight: 18,
   },
 });

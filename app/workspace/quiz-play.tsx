@@ -118,8 +118,13 @@ function decodeSvgBase64DataUrl(dataUrl: string): string | null {
   }
 }
 
+function safeNumber(value: unknown, fallback = 0): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 function formatDuration(sec: number): string {
-  const s = Math.max(0, Math.round(sec));
+  const s = Math.max(0, Math.round(safeNumber(sec, 0)));
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
@@ -167,6 +172,8 @@ export default function QuizPlayScreen() {
   const quizStartedAtRef = useRef<number>(Date.now());
   const itemEnteredAtRef = useRef<number>(Date.now());
   const flipAnim = useRef(new Animated.Value(1)).current;
+  const resultScaleAnim = useRef(new Animated.Value(0.92)).current;
+  const resultOpacityAnim = useRef(new Animated.Value(0)).current;
 
   const data = detailQuery.data;
   const arena = data?.arena;
@@ -187,15 +194,32 @@ export default function QuizPlayScreen() {
     onSuccess: res => {
       setResult(res);
       setPhase('result');
+      resultScaleAnim.setValue(0.9);
+      resultOpacityAnim.setValue(0);
+      Animated.parallel([
+        Animated.spring(resultScaleAnim, {
+          toValue: 1,
+          friction: 7,
+          tension: 65,
+          useNativeDriver: true,
+        }),
+        Animated.timing(resultOpacityAnim, {
+          toValue: 1,
+          duration: 320,
+          useNativeDriver: true,
+        }),
+      ]).start();
       void queryClient.invalidateQueries({
         queryKey: ['workspace-quizzes', resolvedTrainingId],
       });
       void queryClient.invalidateQueries({
         queryKey: ['workspace-quiz-detail', resolvedTrainingId, resolvedArenaId],
       });
+      const pct = Math.round(safeNumber(res.percentageScore));
+      const xp = Math.round(safeNumber(res.xpEarned));
       useUiStore.getState().showNotificationPopup({
         title: 'Kuis Selesai!',
-        message: `Skor kamu ${Math.round(res.percentageScore)}% (+${res.xpEarned} XP)`,
+        message: `Skor kamu ${pct}% (+${xp} XP)`,
         variant: 'success',
       });
     },
@@ -491,7 +515,8 @@ export default function QuizPlayScreen() {
                       {lb.fullName}
                     </Text>
                     <Text style={styles.miniLbScore}>
-                      {Math.round(lb.bestPercentage)}% • {lb.totalXp} XP
+                      {Math.round(safeNumber(lb.bestPercentage))}% •{' '}
+                      {Math.round(safeNumber(lb.totalXp))} XP
                     </Text>
                   </View>
                 ))}
@@ -527,7 +552,12 @@ export default function QuizPlayScreen() {
      PHASE 3: RESULT
      ============================================================ */
   if (phase === 'result' && result) {
-    const passed = result.percentageScore >= (arena.passingScore ?? 70);
+    const pct = Math.round(safeNumber(result.percentageScore));
+    const finalScore = Math.round(safeNumber(result.finalScore));
+    const maxScore = Math.round(safeNumber(result.maxPossibleScore, Math.max(finalScore, 100)));
+    const xpEarned = Math.round(safeNumber(result.xpEarned));
+    const maxStreak = Math.round(safeNumber(result.maxStreak));
+    const passed = pct >= safeNumber(arena.passingScore, 70);
     return (
       <SafeAreaView style={styles.safeArea} edges={['top']}>
         <WorkspaceSubHeader title="Hasil Kuis" subtitle={arena.title} />
@@ -536,13 +566,15 @@ export default function QuizPlayScreen() {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.scrollContent}
         >
-          <View
+          <Animated.View
             style={[
               styles.resultHero,
               {
                 backgroundColor: passed
                   ? NatataColors.primaryDeep
                   : '#334155',
+                opacity: resultOpacityAnim,
+                transform: [{ scale: resultScaleAnim }],
               },
             ]}
           >
@@ -551,20 +583,18 @@ export default function QuizPlayScreen() {
               size={44}
               color="#FDE68A"
             />
-            <Text style={styles.resultPct}>
-              {Math.round(result.percentageScore)}%
-            </Text>
+            <Text style={styles.resultPct}>{pct}%</Text>
             <Text style={styles.resultSubtitle}>
-              Skor {result.finalScore} / {result.maxPossibleScore} poin
+              Skor {finalScore} / {maxScore} poin
             </Text>
 
             <View style={styles.resultPillsRow}>
               <View style={styles.resultPill}>
-                <Text style={styles.resultPillText}>+{result.xpEarned} XP</Text>
+                <Text style={styles.resultPillText}>+{xpEarned} XP</Text>
               </View>
               <View style={styles.resultPill}>
                 <Text style={styles.resultPillText}>
-                  Max Streak: {result.maxStreak}
+                  Max Streak: {maxStreak}
                 </Text>
               </View>
               <View style={styles.resultPill}>
@@ -573,7 +603,7 @@ export default function QuizPlayScreen() {
                 </Text>
               </View>
             </View>
-          </View>
+          </Animated.View>
 
           {result.needsReview ? (
             <View style={styles.reviewNotice}>
@@ -614,7 +644,7 @@ export default function QuizPlayScreen() {
                   <Text style={styles.reviewNum}>Soal {idx + 1}</Text>
                   <View style={[styles.statusBadge, { backgroundColor: statusBg }]}>
                     <Text style={[styles.statusBadgeText, { color: statusColor }]}>
-                      {statusLabel} • {ans.finalScore} pts
+                      {statusLabel} • {Math.round(safeNumber(ans.finalScore))} pts
                     </Text>
                   </View>
                 </View>

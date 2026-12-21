@@ -3,6 +3,7 @@ import { apiClient, getApiErrorMessage } from '@/services/apiClient';
 import { tokenStorage } from '@/services/tokenStorage';
 import { parseUniversalQr } from '@/utils/qrParser';
 import type {
+  AccountIntegrationsDTO,
   ActiveAttendanceOverviewItem,
   ActiveCallSessionDTO,
   ApiResponse,
@@ -1133,14 +1134,16 @@ export const participantService = {
    */
   async getFaceBiometricStatus(): Promise<FaceBiometricStatus> {
     try {
-      const res = await apiClient.get<ApiResponse<FaceBiometricStatus>>(
-        '/participant/face-biometric'
-      );
+      const res = await apiClient.get<
+        ApiResponse<FaceBiometricStatus & { isRegistered?: boolean }>
+      >('/participant/face-biometric');
       const data = res.data?.data;
       if (res.data?.success && data) {
         return {
           ...data,
-          hasRegisteredFace: Boolean(data.hasRegisteredFace ?? data.registered),
+          hasRegisteredFace: Boolean(
+            data.isRegistered ?? data.hasRegisteredFace ?? data.registered
+          ),
           sampleCount: Number(data.sampleCount ?? data.samplesCount ?? 0),
           poseLabels: data.poseLabels ?? [],
         };
@@ -1457,7 +1460,15 @@ export const participantService = {
         >
       >(`/chat/rooms/${encodeURIComponent(roomId)}/call`, { mode });
 
-      const data = res.data?.data;
+      const rawData = res.data?.data as
+        | (Partial<ActiveCallSessionDTO> & {
+            roomName?: string;
+            callId?: string;
+            call?: Partial<ActiveCallSessionDTO> & { roomName?: string; callId?: string };
+            activeCall?: Partial<ActiveCallSessionDTO> & { roomName?: string; callId?: string };
+          })
+        | undefined;
+      const data = rawData?.call ?? rawData?.activeCall ?? rawData;
       if (res.data?.success && data) {
         return {
           id: data.id || data.callId || `call-${roomId}`,
@@ -1466,6 +1477,11 @@ export const participantService = {
           roomType: data.roomType || 'DIRECT',
           mode: data.mode || mode,
           status: data.status || 'ACTIVE',
+          callState: data.callState || (data.isPeerConnected ? 'CONNECTED' : 'RINGING'),
+          isPeerConnected: Boolean(data.isPeerConnected),
+          peerName: data.peerName ?? null,
+          peerPhone: data.peerPhone ?? null,
+          connectedAt: data.connectedAt ?? null,
           callerUserId: data.callerUserId || '',
           callerName: data.callerName || 'Peserta',
           callerAvatarUrl: resolveMediaUrl(data.callerAvatarUrl),
@@ -1489,13 +1505,30 @@ export const participantService = {
 
   async getRoomActiveCall(roomId: string): Promise<ActiveCallSessionDTO | null> {
     try {
-      const res = await apiClient.get<ApiResponse<ActiveCallSessionDTO | null>>(
-        `/chat/rooms/${encodeURIComponent(roomId)}/call`
-      );
-      if (res.data?.success && res.data?.data) {
+      const res = await apiClient.get<
+        ApiResponse<
+          | ActiveCallSessionDTO
+          | { call?: ActiveCallSessionDTO | null; activeCall?: ActiveCallSessionDTO | null }
+          | null
+        >
+      >(`/chat/rooms/${encodeURIComponent(roomId)}/call`);
+      const raw = res.data?.data as
+        | (ActiveCallSessionDTO & {
+            call?: ActiveCallSessionDTO | null;
+            activeCall?: ActiveCallSessionDTO | null;
+          })
+        | null
+        | undefined;
+      const d = raw && ('call' in raw || 'activeCall' in raw) ? raw.call ?? raw.activeCall ?? null : raw;
+      if (res.data?.success && d && (d.id || d.roomId || d.status || d.callState)) {
         return {
-          ...res.data.data,
-          callerAvatarUrl: resolveMediaUrl(res.data.data.callerAvatarUrl),
+          ...d,
+          callState: d.callState || (d.isPeerConnected ? 'CONNECTED' : 'RINGING'),
+          isPeerConnected: Boolean(d.isPeerConnected),
+          peerName: d.peerName ?? null,
+          peerPhone: d.peerPhone ?? null,
+          connectedAt: d.connectedAt ?? null,
+          callerAvatarUrl: resolveMediaUrl(d.callerAvatarUrl),
         };
       }
       return null;
@@ -1506,19 +1539,27 @@ export const participantService = {
 
   async getIncomingActiveCalls(): Promise<ActiveCallSessionDTO[]> {
     try {
-      const res = await apiClient.get<ApiResponse<ActiveCallSessionDTO[]>>(
-        '/chat/calls/active'
-      );
-      if (Array.isArray(res.data?.data)) {
-        return res.data.data.map(c => ({
-          ...c,
-          callerAvatarUrl: resolveMediaUrl(c.callerAvatarUrl),
-          webCallUrl: c.webCallUrl
-            ? resolveMediaUrl(c.webCallUrl) || c.webCallUrl
-            : null,
-        }));
-      }
-      return [];
+      const res = await apiClient.get<
+        ApiResponse<
+          | ActiveCallSessionDTO[]
+          | { calls?: ActiveCallSessionDTO[]; items?: ActiveCallSessionDTO[] }
+        >
+      >('/chat/calls/active');
+      const raw = res.data?.data;
+      const list = Array.isArray(raw)
+        ? raw
+        : Array.isArray(raw?.calls)
+          ? raw.calls
+          : Array.isArray(raw?.items)
+            ? raw.items
+            : [];
+      return list.map(c => ({
+        ...c,
+        callerAvatarUrl: resolveMediaUrl(c.callerAvatarUrl),
+        webCallUrl: c.webCallUrl
+          ? resolveMediaUrl(c.webCallUrl) || c.webCallUrl
+          : null,
+      }));
     } catch {
       return [];
     }
@@ -1537,6 +1578,92 @@ export const participantService = {
       await apiClient.post('/notifications/push-token', { token, platform });
     } catch {
       // Endpoint opsional, jangan gagalkan inisialisasi app
+    }
+  },
+
+  /* ============================================================
+     INTEGRASI AKUN GOOGLE & ASISTEN AI NATA
+     ============================================================ */
+  async getAccountIntegrations(): Promise<AccountIntegrationsDTO> {
+    try {
+      const res = await apiClient.get<ApiResponse<AccountIntegrationsDTO>>(
+        '/account/integrations'
+      );
+      if (res.data?.success && res.data?.data) {
+        return res.data.data;
+      }
+    } catch {
+      // Kembalikan default bila endpoint belum aktif
+    }
+    return { google: { connected: false, email: null, connectedAt: null } };
+  },
+
+  async disconnectGoogleAccount(): Promise<{ message: string }> {
+    try {
+      const res = await apiClient.post<ApiResponse<unknown>>(
+        '/account/integrations/google/disconnect'
+      );
+      return {
+        message: res.data?.message || 'Tautan akun Google berhasil diputuskan.',
+      };
+    } catch (error) {
+      throw new Error(
+        getApiErrorMessage(error, 'Gagal memutuskan tautan akun Google.')
+      );
+    }
+  },
+
+  async sendAiChatMessage(
+    message: string,
+    history: { role: 'user' | 'assistant'; content: string }[] = []
+  ): Promise<{ reply: string }> {
+    const clean = message.trim();
+    if (!clean) throw new Error('Pertanyaan tidak boleh kosong.');
+    try {
+      const res = await apiClient.post<
+        ApiResponse<{ reply?: string; message?: string; answer?: string }> & {
+          reply?: string;
+        }
+      >('/cs-chat', {
+        message: clean,
+        history: history.slice(-10),
+      });
+      const reply =
+        res.data?.data?.reply ||
+        res.data?.data?.answer ||
+        res.data?.data?.message ||
+        res.data?.reply ||
+        res.data?.message;
+      if (reply) {
+        return { reply };
+      }
+      throw new Error('Asisten AI belum memberikan jawaban.');
+    } catch (error) {
+      throw new Error(
+        getApiErrorMessage(error, 'Gagal menghubungi Asisten AI Nata saat ini.')
+      );
+    }
+  },
+
+  async escalateAiChatToAdmin(
+    summary?: string
+  ): Promise<{ message: string; roomId?: string | null }> {
+    try {
+      const res = await apiClient.post<
+        ApiResponse<{ roomId?: string; id?: string }>
+      >('/cs-chat/escalate', {
+        ...(summary ? { summary } : {}),
+      });
+      return {
+        message:
+          res.data?.message ||
+          'Percakapan berhasil diteruskan ke Admin DISKOP.',
+        roomId: res.data?.data?.roomId || res.data?.data?.id || null,
+      };
+    } catch (error) {
+      throw new Error(
+        getApiErrorMessage(error, 'Gagal menghubungkan ke Admin saat ini.')
+      );
     }
   },
 
@@ -2202,10 +2329,21 @@ export const participantService = {
      ============================================================ */
   async getTrainingQuizzes(trainingId: string): Promise<ParticipantQuizArenaSummaryDTO[]> {
     try {
-      const res = await apiClient.get<ApiResponse<ParticipantQuizArenaSummaryDTO[]>>(
-        `/participant/trainings/${encodeURIComponent(trainingId)}/learning/quizzes`
-      );
-      return Array.isArray(res.data?.data) ? res.data.data : [];
+      const res = await apiClient.get<
+        ApiResponse<
+          | ParticipantQuizArenaSummaryDTO[]
+          | {
+              training?: { id: string; code: string; title: string };
+              quizzes?: ParticipantQuizArenaSummaryDTO[];
+              items?: ParticipantQuizArenaSummaryDTO[];
+            }
+        >
+      >(`/participant/trainings/${encodeURIComponent(trainingId)}/learning/quizzes`);
+      const raw = res.data?.data;
+      if (Array.isArray(raw)) return raw;
+      if (Array.isArray(raw?.quizzes)) return raw.quizzes;
+      if (Array.isArray(raw?.items)) return raw.items;
+      return [];
     } catch (error) {
       throw new Error(getApiErrorMessage(error, 'Gagal memuat daftar kuis pelatihan.'));
     }
@@ -2220,10 +2358,39 @@ export const participantService = {
         `/participant/trainings/${encodeURIComponent(trainingId)}/learning/quizzes/${encodeURIComponent(arenaId)}`
       );
       if (res.data?.success && res.data?.data) {
+        const rawData = res.data.data;
+        const safeNum = (v: unknown, fb = 0) => {
+          const n = Number(v);
+          return Number.isFinite(n) ? n : fb;
+        };
+        const rawLb = rawData.leaderboard as
+          | QuizLeaderboardEntryDTO[]
+          | { entries?: QuizLeaderboardEntryDTO[] }
+          | undefined;
+        const lbList = Array.isArray(rawLb)
+          ? rawLb
+          : Array.isArray(rawLb?.entries)
+            ? rawLb.entries
+            : [];
         return {
-          ...res.data.data,
-          leaderboard: (res.data.data.leaderboard ?? []).map(entry => ({
+          ...rawData,
+          myAttempts: (rawData.myAttempts ?? []).map(att => ({
+            ...att,
+            finalScore: safeNum(att.finalScore),
+            autoScore: safeNum(att.autoScore),
+            maxPossibleScore: safeNum(att.maxPossibleScore),
+            percentageScore: safeNum(att.percentageScore),
+            xpEarned: safeNum(att.xpEarned),
+            maxStreak: safeNum(att.maxStreak),
+            durationSeconds: safeNum(att.durationSeconds),
+          })),
+          leaderboard: lbList.map((entry, idx) => ({
             ...entry,
+            rank: safeNum(entry.rank, idx + 1),
+            bestPercentage: safeNum(entry.bestPercentage),
+            bestScore: safeNum(entry.bestScore),
+            totalXp: safeNum(entry.totalXp),
+            maxStreak: safeNum(entry.maxStreak),
             avatarUrl: resolveMediaUrl(entry.avatarUrl),
           })),
         };
@@ -2241,15 +2408,98 @@ export const participantService = {
     answers: QuizSubmitAnswerInput[]
   ): Promise<ParticipantQuizAttemptResultDTO> {
     try {
-      const res = await apiClient.post<ApiResponse<ParticipantQuizAttemptResultDTO>>(
+      const safeNum = (v: unknown, fb = 0) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : fb;
+      };
+      const enrichedAnswers = answers.map(ans => {
+        const answerJson: Record<string, unknown> = {};
+        if (ans.selectedOptionId !== undefined) {
+          answerJson.selectedOptionId = ans.selectedOptionId;
+        }
+        if (ans.essayText !== undefined) {
+          answerJson.text = ans.essayText;
+        }
+        if (ans.wordGuess !== undefined) {
+          answerJson.guess = ans.wordGuess;
+        }
+        if (ans.cardMastered !== undefined) {
+          answerJson.flipped = true;
+          answerJson.selfRatedKnown = ans.cardMastered;
+        }
+        if (ans.garticGuess !== undefined) {
+          answerJson.guess = ans.garticGuess;
+        }
+        return {
+          ...ans,
+          answerJson,
+        };
+      });
+
+      const res = await apiClient.post<
+        ApiResponse<
+          Partial<ParticipantQuizAttemptResultDTO> & {
+            attemptId?: string;
+            score?: number;
+            percentage?: number;
+            latestAttempt?: Partial<ParticipantQuizAttemptResultDTO> & {
+              id?: string;
+              score?: number;
+              percentage?: number;
+            };
+          }
+        >
+      >(
         `/participant/trainings/${encodeURIComponent(trainingId)}/learning/quizzes/${encodeURIComponent(arenaId)}`,
         {
           durationSeconds: Math.max(1, Math.round(durationSeconds)),
-          answers,
+          answers: enrichedAnswers,
         }
       );
       if (res.data?.success && res.data?.data) {
-        return res.data.data;
+        const d = res.data.data;
+        const latest = d.latestAttempt;
+        const finalScore = safeNum(
+          d.finalScore ?? d.score ?? d.autoScore ?? latest?.finalScore ?? latest?.score
+        );
+        const maxPossibleScore = safeNum(
+          d.maxPossibleScore ?? latest?.maxPossibleScore,
+          Math.max(finalScore, 100)
+        );
+        const computedPct =
+          maxPossibleScore > 0 ? Math.round((finalScore / maxPossibleScore) * 100) : 0;
+        const percentageScore = safeNum(
+          d.percentageScore ?? d.percentage ?? latest?.percentageScore ?? latest?.percentage,
+          computedPct
+        );
+        const xpEarned = safeNum(d.xpEarned ?? latest?.xpEarned);
+        const maxStreak = safeNum(d.maxStreak ?? latest?.maxStreak);
+        const dur = safeNum(
+          d.durationSeconds ?? latest?.durationSeconds,
+          Math.max(1, Math.round(durationSeconds))
+        );
+        const rawAnswers = Array.isArray(d.answers)
+          ? d.answers
+          : Array.isArray(latest?.answers)
+            ? latest.answers
+            : [];
+        return {
+          id: d.id || d.attemptId || latest?.id || `att-${Date.now()}`,
+          status: d.status || latest?.status || 'REVIEWED',
+          autoScore: safeNum(d.autoScore ?? latest?.autoScore, finalScore),
+          finalScore,
+          maxPossibleScore,
+          percentageScore,
+          xpEarned,
+          maxStreak,
+          durationSeconds: dur,
+          needsReview: Boolean(d.needsReview ?? latest?.needsReview),
+          answers: rawAnswers.map(a => ({
+            ...a,
+            autoScore: safeNum(a.autoScore),
+            finalScore: safeNum(a.finalScore ?? a.autoScore),
+          })),
+        };
       }
       throw new Error(res.data?.message || 'Gagal menilai jawaban kuis.');
     } catch (error) {
@@ -2262,22 +2512,48 @@ export const participantService = {
     trainingId?: string
   ): Promise<QuizLeaderboardEntryDTO[]> {
     try {
-      const res = await apiClient.get<ApiResponse<QuizLeaderboardEntryDTO[]>>(
-        '/quizzes/leaderboard',
-        {
-          params: {
-            scope,
-            ...(scope === 'TRAINING' && trainingId ? { trainingId } : {}),
-          },
-        }
-      );
-      if (Array.isArray(res.data?.data)) {
-        return res.data.data.map(entry => ({
+      const res = await apiClient.get<
+        ApiResponse<
+          | QuizLeaderboardEntryDTO[]
+          | {
+              scope?: string;
+              trainingId?: string | null;
+              entries?: QuizLeaderboardEntryDTO[];
+              leaderboard?: QuizLeaderboardEntryDTO[];
+              items?: QuizLeaderboardEntryDTO[];
+            }
+        >
+      >('/quizzes/leaderboard', {
+        params: {
+          scope,
+          ...(scope === 'TRAINING' && trainingId ? { trainingId } : {}),
+        },
+      });
+      const raw = res.data?.data;
+      const list = Array.isArray(raw)
+        ? raw
+        : Array.isArray(raw?.entries)
+          ? raw.entries
+          : Array.isArray(raw?.leaderboard)
+            ? raw.leaderboard
+            : Array.isArray(raw?.items)
+              ? raw.items
+              : [];
+      return list.map((entry, idx) => {
+        const safeNum = (v: unknown, fb = 0) => {
+          const n = Number(v);
+          return Number.isFinite(n) ? n : fb;
+        };
+        return {
           ...entry,
+          rank: safeNum(entry.rank, idx + 1),
+          bestPercentage: safeNum(entry.bestPercentage),
+          bestScore: safeNum(entry.bestScore),
+          totalXp: safeNum(entry.totalXp),
+          maxStreak: safeNum(entry.maxStreak),
           avatarUrl: resolveMediaUrl(entry.avatarUrl),
-        }));
-      }
-      return [];
+        };
+      });
     } catch {
       return [];
     }
@@ -2288,10 +2564,19 @@ export const participantService = {
     arenaId: string
   ): Promise<SketchRoomSummaryDTO[]> {
     try {
-      const res = await apiClient.get<ApiResponse<SketchRoomSummaryDTO[]>>(
+      const res = await apiClient.get<
+        ApiResponse<
+          | SketchRoomSummaryDTO[]
+          | { rooms?: SketchRoomSummaryDTO[]; items?: SketchRoomSummaryDTO[] }
+        >
+      >(
         `/participant/trainings/${encodeURIComponent(trainingId)}/learning/quizzes/${encodeURIComponent(arenaId)}/rooms`
       );
-      return Array.isArray(res.data?.data) ? res.data.data : [];
+      const raw = res.data?.data;
+      if (Array.isArray(raw)) return raw;
+      if (Array.isArray(raw?.rooms)) return raw.rooms;
+      if (Array.isArray(raw?.items)) return raw.items;
+      return [];
     } catch (error) {
       throw new Error(getApiErrorMessage(error, 'Gagal memuat daftar room sketsa.'));
     }
@@ -2307,14 +2592,42 @@ export const participantService = {
       totalRounds?: number;
       drawDurationSec?: number;
     }
-  ): Promise<SketchRoomStateDTO> {
+  ): Promise<SketchRoomStateDTO & { viewerCanDraw?: boolean }> {
     try {
-      const res = await apiClient.post<ApiResponse<SketchRoomStateDTO>>(
+      const res = await apiClient.post<
+        ApiResponse<
+          | SketchRoomStateDTO
+          | { room?: SketchRoomStateDTO; viewer?: { canDraw?: boolean } }
+        >
+      >(
         `/participant/trainings/${encodeURIComponent(trainingId)}/learning/quizzes/${encodeURIComponent(arenaId)}/rooms`,
         payload
       );
       if (res.data?.success && res.data?.data) {
-        return res.data.data;
+        const raw = res.data.data as SketchRoomStateDTO & {
+          room?: SketchRoomStateDTO & { maskedHint?: string | null };
+          viewer?: { canDraw?: boolean };
+          maskedHint?: string | null;
+        };
+        const r = raw.room ?? raw;
+        return {
+          ...r,
+          id: r.id || '',
+          name: r.name || payload.name || 'Room Sketsa',
+          roomCode: r.roomCode || '-',
+          status: r.status || 'WAITING',
+          currentRound: Number.isFinite(Number(r.currentRound)) ? Number(r.currentRound) : 1,
+          totalRounds: Number.isFinite(Number(r.totalRounds)) ? Number(r.totalRounds) : 3,
+          letterHint: r.letterHint ?? r.maskedHint ?? null,
+          viewerCanDraw: raw.viewer?.canDraw,
+          players: (r.players ?? []).map(p => ({
+            ...p,
+            score: Number.isFinite(Number(p.score)) ? Number(p.score) : 0,
+            xpEarned: Number.isFinite(Number(p.xpEarned)) ? Number(p.xpEarned) : 0,
+            avatarUrl: resolveMediaUrl(p.avatarUrl),
+          })),
+          messages: r.messages ?? [],
+        };
       }
       throw new Error(res.data?.message || 'Gagal membuat room sketsa.');
     } catch (error) {
@@ -2326,14 +2639,42 @@ export const participantService = {
     trainingId: string,
     arenaId: string,
     roomIdOrCode: string
-  ): Promise<SketchRoomStateDTO> {
+  ): Promise<SketchRoomStateDTO & { viewerCanDraw?: boolean }> {
     try {
-      const res = await apiClient.post<ApiResponse<SketchRoomStateDTO>>(
+      const res = await apiClient.post<
+        ApiResponse<
+          | SketchRoomStateDTO
+          | { room?: SketchRoomStateDTO; viewer?: { canDraw?: boolean } }
+        >
+      >(
         `/participant/trainings/${encodeURIComponent(trainingId)}/learning/quizzes/${encodeURIComponent(arenaId)}/rooms/join`,
         { roomIdOrCode: roomIdOrCode.trim() }
       );
       if (res.data?.success && res.data?.data) {
-        return res.data.data;
+        const raw = res.data.data as SketchRoomStateDTO & {
+          room?: SketchRoomStateDTO & { maskedHint?: string | null };
+          viewer?: { canDraw?: boolean };
+          maskedHint?: string | null;
+        };
+        const r = raw.room ?? raw;
+        return {
+          ...r,
+          id: r.id || '',
+          name: r.name || 'Room Sketsa',
+          roomCode: r.roomCode || roomIdOrCode.trim().toUpperCase(),
+          status: r.status || 'WAITING',
+          currentRound: Number.isFinite(Number(r.currentRound)) ? Number(r.currentRound) : 1,
+          totalRounds: Number.isFinite(Number(r.totalRounds)) ? Number(r.totalRounds) : 3,
+          letterHint: r.letterHint ?? r.maskedHint ?? null,
+          viewerCanDraw: raw.viewer?.canDraw,
+          players: (r.players ?? []).map(p => ({
+            ...p,
+            score: Number.isFinite(Number(p.score)) ? Number(p.score) : 0,
+            xpEarned: Number.isFinite(Number(p.xpEarned)) ? Number(p.xpEarned) : 0,
+            avatarUrl: resolveMediaUrl(p.avatarUrl),
+          })),
+          messages: r.messages ?? [],
+        };
       }
       throw new Error(res.data?.message || 'Gagal bergabung ke room sketsa.');
     } catch (error) {
@@ -2345,18 +2686,102 @@ export const participantService = {
     trainingId: string,
     arenaId: string,
     roomId: string
-  ): Promise<SketchRoomStateDTO> {
+  ): Promise<SketchRoomStateDTO & { viewerCanDraw?: boolean }> {
     try {
-      const res = await apiClient.get<ApiResponse<SketchRoomStateDTO>>(
+      const res = await apiClient.get<ApiResponse<Record<string, unknown>>>(
         `/participant/trainings/${encodeURIComponent(trainingId)}/learning/quizzes/${encodeURIComponent(arenaId)}/rooms/${encodeURIComponent(roomId)}`
       );
       if (res.data?.success && res.data?.data) {
-        const room = res.data.data;
+        const raw = res.data.data as Record<string, any>;
+        const room = (raw.room && typeof raw.room === 'object' ? raw.room : raw) as Record<
+          string,
+          any
+        >;
+        const viewer = (raw.viewer && typeof raw.viewer === 'object'
+          ? raw.viewer
+          : {}) as Record<string, any>;
+        const rawMessages = Array.isArray(raw.messages)
+          ? raw.messages
+          : Array.isArray(room.messages)
+            ? room.messages
+            : Array.isArray(room.chats)
+              ? room.chats
+              : Array.isArray(room.chatMessages)
+                ? room.chatMessages
+                : [];
+        const resolvedSecretWord =
+          viewer.secretWord ??
+          viewer.word ??
+          viewer.prompt ??
+          room.secretWord ??
+          room.secretPrompt ??
+          room.currentWord ??
+          room.word ??
+          room.targetWord ??
+          room.topic ??
+          raw.secretWord ??
+          null;
+        const resolvedClue =
+          viewer.clue ?? room.clue ?? room.hint ?? raw.clue ?? null;
+        const resolvedLetterHint =
+          viewer.maskedHint ??
+          room.letterHint ??
+          room.maskedHint ??
+          raw.maskedHint ??
+          null;
+        const resolvedCategoryHint =
+          viewer.categoryHint ??
+          room.categoryHint ??
+          room.category ??
+          raw.categoryHint ??
+          null;
+
         return {
-          ...room,
-          players: (room.players ?? []).map(p => ({
+          ...(room as SketchRoomStateDTO),
+          id: room.id || roomId,
+          name: room.name || 'Room Sketsa',
+          roomCode: room.roomCode || '-',
+          status: room.status || 'WAITING',
+          currentRound: Number.isFinite(Number(room.currentRound))
+            ? Number(room.currentRound)
+            : 1,
+          totalRounds: Number.isFinite(Number(room.totalRounds))
+            ? Number(room.totalRounds)
+            : 3,
+          secretWord: resolvedSecretWord,
+          secretPrompt: room.secretPrompt ?? resolvedSecretWord,
+          clue: resolvedClue,
+          letterHint: resolvedLetterHint,
+          categoryHint: resolvedCategoryHint,
+          viewerCanDraw:
+            typeof viewer.canDraw === 'boolean'
+              ? viewer.canDraw
+              : typeof raw.canDraw === 'boolean'
+                ? raw.canDraw
+                : undefined,
+          players: (Array.isArray(room.players) ? room.players : []).map((p: any) => ({
             ...p,
+            score: Number.isFinite(Number(p.score)) ? Number(p.score) : 0,
+            xpEarned: Number.isFinite(Number(p.xpEarned)) ? Number(p.xpEarned) : 0,
             avatarUrl: resolveMediaUrl(p.avatarUrl),
+          })),
+          messages: rawMessages.map((m: any, idx: number) => ({
+            id: String(m.id || `msg-${idx}-${m.createdAt || Date.now()}`),
+            roundNo: Number.isFinite(Number(m.roundNo))
+              ? Number(m.roundNo)
+              : Number.isFinite(Number(room.currentRound))
+                ? Number(room.currentRound)
+                : 1,
+            userId: m.userId ?? m.senderId ?? null,
+            userName:
+              m.userName ??
+              m.senderName ??
+              m.user?.fullName ??
+              m.sender?.fullName ??
+              'Peserta',
+            content: String(m.content ?? m.message ?? m.text ?? ''),
+            kind: (m.kind ?? m.type ?? 'CHAT') as 'CHAT' | 'CORRECT' | 'CLOSE' | 'SYSTEM',
+            createdAt: m.createdAt || new Date().toISOString(),
           })),
         };
       }
@@ -2371,18 +2796,82 @@ export const participantService = {
     arenaId: string,
     roomId: string,
     allowSoloOverride = false
-  ): Promise<SketchRoomStateDTO> {
+  ): Promise<SketchRoomStateDTO & { viewerCanDraw?: boolean }> {
     try {
-      const res = await apiClient.post<ApiResponse<SketchRoomStateDTO>>(
+      const res = await apiClient.post<
+        ApiResponse<
+          | SketchRoomStateDTO
+          | { room?: SketchRoomStateDTO; viewer?: { canDraw?: boolean } }
+        >
+      >(
         `/participant/trainings/${encodeURIComponent(trainingId)}/learning/quizzes/${encodeURIComponent(arenaId)}/rooms/${encodeURIComponent(roomId)}/start`,
-        { allowSoloOverride }
+        { allowSoloOverride, soloDemo: allowSoloOverride }
       );
       if (res.data?.success && res.data?.data) {
-        return res.data.data;
+        const raw = res.data.data as SketchRoomStateDTO & {
+          room?: SketchRoomStateDTO & { maskedHint?: string | null };
+          viewer?: { canDraw?: boolean };
+          maskedHint?: string | null;
+        };
+        const room = raw.room ?? raw;
+        return {
+          ...room,
+          id: room.id || roomId,
+          name: room.name || 'Room Sketsa',
+          roomCode: room.roomCode || '-',
+          status: room.status || 'PLAYING',
+          currentRound: Number.isFinite(Number(room.currentRound))
+            ? Number(room.currentRound)
+            : 1,
+          totalRounds: Number.isFinite(Number(room.totalRounds))
+            ? Number(room.totalRounds)
+            : 3,
+          letterHint: room.letterHint ?? room.maskedHint ?? null,
+          viewerCanDraw: raw.viewer?.canDraw,
+          players: (room.players ?? []).map(p => ({
+            ...p,
+            score: Number.isFinite(Number(p.score)) ? Number(p.score) : 0,
+            xpEarned: Number.isFinite(Number(p.xpEarned)) ? Number(p.xpEarned) : 0,
+            avatarUrl: resolveMediaUrl(p.avatarUrl),
+          })),
+          messages: room.messages ?? [],
+        };
       }
       throw new Error(res.data?.message || 'Gagal memulai permainan.');
     } catch (error) {
       throw new Error(getApiErrorMessage(error, 'Gagal memulai room sketsa.'));
+    }
+  },
+
+  async broadcastSketchStroke(
+    trainingId: string,
+    arenaId: string,
+    roomId: string,
+    payload:
+      | {
+          type: 'stroke_batch';
+          round: number;
+          segments: {
+            x0: number;
+            y0: number;
+            x1: number;
+            y1: number;
+            color: string;
+            size: number;
+          }[];
+        }
+      | {
+          type: 'canvas_clear';
+          round: number;
+        }
+  ): Promise<void> {
+    try {
+      await apiClient.post(
+        `/participant/trainings/${encodeURIComponent(trainingId)}/learning/quizzes/${encodeURIComponent(arenaId)}/rooms/${encodeURIComponent(roomId)}/stroke`,
+        payload
+      );
+    } catch {
+      // Abaikan gangguan jaringan sesaat saat streaming goresan
     }
   },
 
@@ -2452,7 +2941,7 @@ export const participantService = {
         ApiResponse<{ isCorrect?: boolean; message?: string }>
       >(
         `/participant/trainings/${encodeURIComponent(trainingId)}/learning/quizzes/${encodeURIComponent(arenaId)}/rooms/${encodeURIComponent(roomId)}/chat`,
-        { content: clean }
+        { content: clean, message: clean }
       );
       return {
         message: res.data?.message,
@@ -2460,6 +2949,112 @@ export const participantService = {
       };
     } catch (error) {
       throw new Error(getApiErrorMessage(error, 'Gagal mengirim tebakan/pesan.'));
+    }
+  },
+
+  async getCertificatePrintPreview(certificateId: string): Promise<{
+    certificateNumber: string;
+    participantName: string;
+    trainingTitle: string;
+    scoreText: string | null;
+    signerName: string | null;
+    signatureImageUrl: string | null;
+    qrDataUrl: string | null;
+    verificationUrl: string | null;
+    printHtmlUrl: string | null;
+  } | null> {
+    try {
+      const res = await apiClient.get<
+        ApiResponse<{
+          certificateNumber?: string;
+          participantName?: string;
+          trainingTitle?: string;
+          scoreText?: string | null;
+          signerName?: string | null;
+          signatureImageUrl?: string | null;
+          qrDataUrl?: string | null;
+          verificationUrl?: string | null;
+          printHtmlUrl?: string | null;
+        }>
+      >(`/certificates/${encodeURIComponent(certificateId)}/print`, {
+        params: { format: 'json' },
+      });
+      const d = res.data?.data;
+      if (res.data?.success && d) {
+        return {
+          certificateNumber: d.certificateNumber || '-',
+          participantName: d.participantName || 'Peserta',
+          trainingTitle: d.trainingTitle || 'Pelatihan',
+          scoreText: d.scoreText ?? null,
+          signerName: d.signerName ?? null,
+          signatureImageUrl: resolveMediaUrl(d.signatureImageUrl),
+          qrDataUrl: d.qrDataUrl ?? null,
+          verificationUrl: d.verificationUrl ?? null,
+          printHtmlUrl: resolveMediaUrl(d.printHtmlUrl),
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
+
+  /* ============================================================
+     AI FACE BIOMETRIC REAL-TIME DETECTION (SERVER-SIDE AI)
+     POST /api/participant/face-biometric/detect
+     ============================================================ */
+  async detectFaceBiometric(payload: {
+    mode: 'REGISTER' | 'ATTENDANCE' | 'DETECT';
+    frameBase64?: string;
+    trainingId?: string;
+    reset?: boolean;
+  }): Promise<{
+    detected: boolean;
+    box: { x: number; y: number; width: number; height: number } | null;
+    pose?: string | null;
+    guidance: string;
+    progress?: { captured: number; required: number; nextHint?: string | null } | null;
+    completed?: boolean;
+    registered?: boolean;
+    attendanceRecorded?: boolean;
+    confidence?: number | null;
+    message?: string;
+  }> {
+    try {
+      const res = await apiClient.post<
+        ApiResponse<{
+          detected?: boolean;
+          box?: { x: number; y: number; width: number; height: number } | null;
+          pose?: string | null;
+          guidance?: string;
+          progress?: { captured: number; required: number; nextHint?: string | null } | null;
+          completed?: boolean;
+          registered?: boolean;
+          attendanceRecorded?: boolean;
+          confidence?: number | null;
+        }>
+      >('/participant/face-biometric/detect', payload);
+
+      const d = res.data?.data;
+      return {
+        detected: Boolean(d?.detected ?? d?.box),
+        box: d?.box ?? null,
+        pose: d?.pose ?? null,
+        guidance: d?.guidance || res.data?.message || 'Arahkan wajah ke bingkai kamera...',
+        progress: d?.progress ?? null,
+        completed: Boolean(d?.completed),
+        registered: Boolean(d?.registered),
+        attendanceRecorded: Boolean(d?.attendanceRecorded),
+        confidence:
+          typeof d?.confidence === 'number' && Number.isFinite(d.confidence)
+            ? Math.round(d.confidence)
+            : null,
+        message: res.data?.message,
+      };
+    } catch (error) {
+      throw new Error(
+        getApiErrorMessage(error, 'Gagal mendeteksi wajah melalui AI server.')
+      );
     }
   },
 };

@@ -24,6 +24,7 @@ import { WorkspaceErrorState } from '@/components/workspace/WorkspaceErrorState'
 import { WorkspaceSubHeader } from '@/components/workspace/WorkspaceSubHeader';
 import { NatataColors, NatataRadius, NatataSpacing } from '@/constants/theme';
 import { participantService } from '@/services/participantService';
+import { realtimeSocket } from '@/services/realtimeSocket';
 import { useAuthStore } from '@/store/authStore';
 import { natataAlert, useUiStore } from '@/store/uiStore';
 import type { SketchRoomMessageDTO } from '@/types/api.types';
@@ -32,6 +33,15 @@ interface StrokeItem {
   d: string;
   color: string;
   width: number;
+}
+
+interface LiveSegment {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  color: string;
+  size: number;
 }
 
 const BRUSH_COLORS = [
@@ -171,6 +181,8 @@ export default function SketchRoomScreen() {
   const resolvedArenaId = paramArenaId || '';
   const resolvedRoomId = paramRoomId || '';
   const currentUserId = useAuthStore(s => s.user?.id);
+  const currentUserName = useAuthStore(s => s.user?.fullName || 'Kamu');
+  const [optimisticMsgs, setOptimisticMsgs] = useState<SketchRoomMessageDTO[]>([]);
 
   const queryClient = useQueryClient();
 
@@ -193,12 +205,15 @@ export default function SketchRoomScreen() {
 
   const room = roomQuery.data;
   const isDrawer = Boolean(
-    currentUserId && room?.currentDrawerUserId === currentUserId
+    room?.viewerCanDraw ||
+      (currentUserId && room?.currentDrawerUserId === currentUserId)
   );
 
   // Canvas state
   const [strokes, setStrokes] = useState<StrokeItem[]>([]);
   const [activeStroke, setActiveStroke] = useState<StrokeItem | null>(null);
+  const [remoteLiveSegments, setRemoteLiveSegments] = useState<LiveSegment[]>([]);
+  const [sseConnected, setSseConnected] = useState(false);
   const [brushColor, setBrushColor] = useState(BRUSH_COLORS[0]);
   const [brushWidth, setBrushWidth] = useState(BRUSH_WIDTHS[1]);
   const [canvasSize, setCanvasSize] = useState({ width: 340, height: 240 });
@@ -208,24 +223,177 @@ export default function SketchRoomScreen() {
   // Refs so PanResponder always sees latest brush/canvas values
   const strokesRef = useRef<StrokeItem[]>([]);
   const activeStrokeRef = useRef<StrokeItem | null>(null);
+  const lastPointRef = useRef<{ x: number; y: number } | null>(null);
+  const pendingSegmentsRef = useRef<LiveSegment[]>([]);
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const currentRoundRef = useRef<number>(room?.currentRound ?? 1);
   const brushColorRef = useRef(brushColor);
   const brushWidthRef = useRef(brushWidth);
   const canvasSizeRef = useRef(canvasSize);
   const isDrawerRef = useRef(isDrawer);
 
   strokesRef.current = strokes;
+  currentRoundRef.current = room?.currentRound ?? 1;
   brushColorRef.current = brushColor;
   brushWidthRef.current = brushWidth;
   canvasSizeRef.current = canvasSize;
   isDrawerRef.current = isDrawer;
 
-  // Reset local canvas when round or drawer changes
+  // Reset local & live remote canvas when round or drawer changes
   useEffect(() => {
     setStrokes([]);
     strokesRef.current = [];
     setActiveStroke(null);
     activeStrokeRef.current = null;
+    setRemoteLiveSegments([]);
   }, [room?.currentRound, room?.currentDrawerUserId]);
+
+  // WebSocket Real-Time Channel untuk Arena Sketsa (sketch:join / stroke / clear / room_sync)
+  useEffect(() => {
+    if (!resolvedRoomId) return;
+
+    const joinRoom = () => {
+      realtimeSocket.send({ type: 'sketch:join', roomId: resolvedRoomId });
+    };
+
+    const unsubStatus = realtimeSocket.subscribeStatus(connected => {
+      setSseConnected(connected);
+      if (connected) {
+        joinRoom();
+      }
+    });
+
+    if (realtimeSocket.isConnected()) {
+      joinRoom();
+    } else {
+      void realtimeSocket.connect();
+    }
+
+    const unsubMsg = realtimeSocket.subscribe(msg => {
+      const msgRoomId =
+        typeof msg.roomId === 'string'
+          ? msg.roomId
+          : typeof (msg.data as { roomId?: string } | undefined)?.roomId === 'string'
+            ? (msg.data as { roomId?: string }).roomId
+            : null;
+      if (msgRoomId && msgRoomId !== resolvedRoomId) return;
+
+      if (msg.type === 'sketch:stroke_segment' || msg.type === 'stroke_segment') {
+        const seg = (msg.data && typeof msg.data === 'object'
+          ? msg.data
+          : msg) as Partial<LiveSegment>;
+        if (
+          typeof seg.x0 === 'number' &&
+          typeof seg.y0 === 'number' &&
+          typeof seg.x1 === 'number' &&
+          typeof seg.y1 === 'number'
+        ) {
+          setRemoteLiveSegments(prev => [
+            ...prev.slice(-900),
+            {
+              x0: seg.x0!,
+              y0: seg.y0!,
+              x1: seg.x1!,
+              y1: seg.y1!,
+              color: seg.color || '#111827',
+              size: seg.size || 5,
+            },
+          ]);
+        }
+      } else if (msg.type === 'sketch:stroke_batch' || msg.type === 'stroke_batch') {
+        const payload = (msg.data && typeof msg.data === 'object'
+          ? msg.data
+          : msg) as { segments?: LiveSegment[] };
+        if (Array.isArray(payload.segments) && payload.segments.length > 0) {
+          setRemoteLiveSegments(prev => [
+            ...prev.slice(-900),
+            ...payload.segments!,
+          ]);
+        }
+      } else if (msg.type === 'sketch:canvas_clear' || msg.type === 'canvas_clear') {
+        setRemoteLiveSegments([]);
+      } else if (
+        msg.type === 'sketch:room_sync' ||
+        msg.type === 'sketch:canvas_snapshot' ||
+        msg.type === 'room_sync' ||
+        msg.type === 'canvas_snapshot'
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: [
+            'sketch-room-state',
+            resolvedTrainingId,
+            resolvedArenaId,
+            resolvedRoomId,
+          ],
+        });
+      }
+    });
+
+    return () => {
+      realtimeSocket.send({ type: 'sketch:leave', roomId: resolvedRoomId });
+      unsubStatus();
+      unsubMsg();
+    };
+  }, [resolvedTrainingId, resolvedArenaId, resolvedRoomId, queryClient]);
+
+  const flushStrokeSegments = useCallback(() => {
+    if (flushTimerRef.current) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    if (pendingSegmentsRef.current.length === 0) return;
+    const batch = pendingSegmentsRef.current.splice(0);
+
+    // Prioritas 1: Kirim langsung via WebSocket (zero lag lintas Android <-> Web)
+    const sentViaWs = realtimeSocket.send({
+      type: 'sketch:stroke_batch',
+      roomId: resolvedRoomId,
+      round: currentRoundRef.current,
+      normalized: true,
+      segments: batch.map(s => ({ ...s, normalized: true })),
+    });
+
+    // Fallback HTTP bila WebSocket sedang reconnect
+    if (!sentViaWs) {
+      void participantService.broadcastSketchStroke(
+        resolvedTrainingId,
+        resolvedArenaId,
+        resolvedRoomId,
+        {
+          type: 'stroke_batch',
+          round: currentRoundRef.current,
+          segments: batch,
+        }
+      );
+    }
+  }, [resolvedTrainingId, resolvedArenaId, resolvedRoomId]);
+
+  const queueSegment = useCallback(
+    (seg: LiveSegment) => {
+      // Kirim instan per-segmen jika WebSocket terhubung untuk animasi kuas super mulus
+      const sentInstant = realtimeSocket.send({
+        type: 'sketch:stroke_segment',
+        roomId: resolvedRoomId,
+        round: currentRoundRef.current,
+        x0: seg.x0,
+        y0: seg.y0,
+        x1: seg.x1,
+        y1: seg.y1,
+        normalized: true,
+        color: seg.color,
+        size: seg.size,
+      });
+      if (sentInstant) return;
+
+      pendingSegmentsRef.current.push(seg);
+      if (!flushTimerRef.current) {
+        flushTimerRef.current = setTimeout(() => {
+          flushStrokeSegments();
+        }, 80);
+      }
+    },
+    [resolvedRoomId, flushStrokeSegments]
+  );
 
   // Countdown from room.roundEndsAt
   useEffect(() => {
@@ -285,6 +453,7 @@ export default function SketchRoomScreen() {
           if (!isDrawerRef.current) return;
           const x = Math.round(evt.nativeEvent.locationX);
           const y = Math.round(evt.nativeEvent.locationY);
+          lastPointRef.current = { x, y };
           const next: StrokeItem = {
             d: `M ${x} ${y} L ${x + 0.1} ${y + 0.1}`,
             color: brushColorRef.current,
@@ -297,12 +466,25 @@ export default function SketchRoomScreen() {
           if (!isDrawerRef.current || !activeStrokeRef.current) return;
           const x = Math.round(evt.nativeEvent.locationX);
           const y = Math.round(evt.nativeEvent.locationY);
+          const prevPt = lastPointRef.current ?? { x, y };
+          lastPointRef.current = { x, y };
           const updated: StrokeItem = {
             ...activeStrokeRef.current,
             d: `${activeStrokeRef.current.d} L ${x} ${y}`,
           };
           activeStrokeRef.current = updated;
           setActiveStroke(updated);
+
+          const cw = Math.max(1, canvasSizeRef.current.width);
+          const ch = Math.max(1, canvasSizeRef.current.height);
+          queueSegment({
+            x0: Number((prevPt.x / cw).toFixed(4)),
+            y0: Number((prevPt.y / ch).toFixed(4)),
+            x1: Number((x / cw).toFixed(4)),
+            y1: Number((y / ch).toFixed(4)),
+            color: brushColorRef.current,
+            size: brushWidthRef.current,
+          });
         },
         onPanResponderRelease: () => {
           if (!isDrawerRef.current || !activeStrokeRef.current) return;
@@ -310,16 +492,20 @@ export default function SketchRoomScreen() {
           const nextStrokes = [...strokesRef.current, finished];
           strokesRef.current = nextStrokes;
           activeStrokeRef.current = null;
+          lastPointRef.current = null;
           setStrokes(nextStrokes);
           setActiveStroke(null);
+          flushStrokeSegments();
           void pushCanvasSnapshot(nextStrokes);
         },
         onPanResponderTerminate: () => {
           activeStrokeRef.current = null;
+          lastPointRef.current = null;
           setActiveStroke(null);
+          flushStrokeSegments();
         },
       }),
-    [pushCanvasSnapshot]
+    [pushCanvasSnapshot, queueSegment, flushStrokeSegments]
   );
 
   const handleUndoStroke = () => {
@@ -334,6 +520,19 @@ export default function SketchRoomScreen() {
     strokesRef.current = [];
     setStrokes([]);
     setActiveStroke(null);
+    const sentViaWs = realtimeSocket.send({
+      type: 'sketch:canvas_clear',
+      roomId: resolvedRoomId,
+      round: currentRoundRef.current,
+    });
+    if (!sentViaWs) {
+      void participantService.broadcastSketchStroke(
+        resolvedTrainingId,
+        resolvedArenaId,
+        resolvedRoomId,
+        { type: 'canvas_clear', round: currentRoundRef.current }
+      );
+    }
     void pushCanvasSnapshot([]);
   };
 
@@ -371,11 +570,42 @@ export default function SketchRoomScreen() {
         resolvedRoomId,
         text
       ),
-    onSuccess: () => {
+    onMutate: text => {
+      const clean = text.trim();
       setGuessText('');
-      void roomQuery.refetch();
+      const tempId = `local-${Date.now()}`;
+      setOptimisticMsgs(prev => [
+        ...prev,
+        {
+          id: tempId,
+          roundNo: room?.currentRound ?? 1,
+          userId: currentUserId ?? null,
+          userName: currentUserName,
+          content: clean,
+          kind: 'CHAT',
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      return { tempId };
     },
-    onError: err => {
+    onSuccess: (res, _text, ctx) => {
+      if (res.isCorrect && ctx?.tempId) {
+        setOptimisticMsgs(prev =>
+          prev.map(m =>
+            m.id === ctx.tempId
+              ? { ...m, kind: 'CORRECT', content: res.message || `Benar! ${m.content}` }
+              : m
+          )
+        );
+      }
+      void roomQuery.refetch().then(() => {
+        setOptimisticMsgs([]);
+      });
+    },
+    onError: (err, _text, ctx) => {
+      if (ctx?.tempId) {
+        setOptimisticMsgs(prev => prev.filter(m => m.id !== ctx.tempId));
+      }
       natataAlert.error(
         'Gagal Mengirim',
         err instanceof Error ? err.message : 'Gagal mengirim pesan/tebakan.'
@@ -406,8 +636,10 @@ export default function SketchRoomScreen() {
   }, [room?.players]);
 
   const reversedMessages = useMemo(() => {
-    return [...(room?.messages ?? [])].reverse();
-  }, [room?.messages]);
+    const serverMsgs = room?.messages ?? [];
+    const combined = [...serverMsgs, ...optimisticMsgs];
+    return combined.reverse();
+  }, [room?.messages, optimisticMsgs]);
 
   if (roomQuery.isLoading) {
     return (
@@ -674,7 +906,11 @@ export default function SketchRoomScreen() {
               <View style={styles.promptLeft}>
                 <Text style={styles.drawerOverline}>GILIRANMU MENGGAMBAR!</Text>
                 <Text style={styles.secretWordText}>
-                  {room.secretWord || room.secretPrompt || 'Gambar sesuai topik'}
+                  {room.secretWord ||
+                    room.secretPrompt ||
+                    room.categoryHint ||
+                    room.clue ||
+                    'Menyiapkan topik gambar...'}
                 </Text>
                 {room.clue ? (
                   <Text style={styles.drawerClue}>Petunjuk: {room.clue}</Text>
@@ -687,6 +923,7 @@ export default function SketchRoomScreen() {
               <View style={styles.guesserTopRow}>
                 <Text style={styles.guesserDrawerLabel}>
                   Penggambar: {room.currentDrawerName || 'Peserta'}
+                  {sseConnected ? ' • Live' : ''}
                 </Text>
                 {room.categoryHint ? (
                   <View style={styles.catHintPill}>
@@ -738,6 +975,28 @@ export default function SketchRoomScreen() {
                     strokeLinejoin="round"
                   />
                 ) : null}
+              </Svg>
+            ) : remoteLiveSegments.length > 0 ? (
+              <Svg width="100%" height="100%">
+                {remoteLiveSegments.map((seg, idx) => {
+                  const isNorm =
+                    seg.x0 <= 1 && seg.y0 <= 1 && seg.x1 <= 1 && seg.y1 <= 1;
+                  const x0 = isNorm ? seg.x0 * canvasSize.width : seg.x0;
+                  const y0 = isNorm ? seg.y0 * canvasSize.height : seg.y0;
+                  const x1 = isNorm ? seg.x1 * canvasSize.width : seg.x1;
+                  const y1 = isNorm ? seg.y1 * canvasSize.height : seg.y1;
+                  return (
+                    <Path
+                      key={`rl-${idx}`}
+                      d={`M ${x0} ${y0} L ${x1} ${y1}`}
+                      stroke={seg.color}
+                      strokeWidth={seg.size}
+                      fill="none"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  );
+                })}
               </Svg>
             ) : decodedGuesserSvg ? (
               <SvgXml xml={decodedGuesserSvg} width="100%" height="100%" />

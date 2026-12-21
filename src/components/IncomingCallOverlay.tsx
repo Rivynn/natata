@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
-import * as Notifications from 'expo-notifications';
+import Constants from 'expo-constants';
 import { router, usePathname } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -16,17 +16,26 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { NatataColors, NatataRadius } from '@/constants/theme';
 import { participantService } from '@/services/participantService';
+import { realtimeSocket } from '@/services/realtimeSocket';
 import { useAuthStore } from '@/store/authStore';
 import type { ActiveCallSessionDTO } from '@/types/api.types';
 
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
-});
+type ExpoNotificationsModule = typeof import('expo-notifications');
+
+const IS_EXPO_GO = Constants.appOwnership === 'expo';
+
+function loadNotificationsSafe(): ExpoNotificationsModule | null {
+  // Hindari crash di Expo Go Android SDK 53+ saat modul push notifikasi dibatasi
+  if (IS_EXPO_GO && Platform.OS === 'android') {
+    return null;
+  }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    return require('expo-notifications') as ExpoNotificationsModule;
+  } catch {
+    return null;
+  }
+}
 
 export function IncomingCallOverlay() {
   const insets = useSafeAreaInsets();
@@ -35,14 +44,80 @@ export function IncomingCallOverlay() {
   const currentUserId = useAuthStore(s => s.user?.id);
 
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const [wsIncomingCall, setWsIncomingCall] =
+    useState<ActiveCallSessionDTO | null>(null);
   const notifiedIdsRef = useRef<Set<string>>(new Set());
 
-  // Minta izin notifikasi & daftarkan token perangkat (aman di Expo Go)
+  // Listener Panggilan Masuk Real-Time via WebSocket (INCOMING_CALL / CALL_ENDED)
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setWsIncomingCall(null);
+      return;
+    }
+
+    const unsub = realtimeSocket.subscribe(msg => {
+      if (msg.type === 'INCOMING_CALL') {
+        const raw = (msg.data && typeof msg.data === 'object'
+          ? msg.data
+          : msg) as Partial<ActiveCallSessionDTO>;
+        const roomId = typeof raw.roomId === 'string' ? raw.roomId : '';
+        if (!roomId) return;
+        if (raw.callerUserId && raw.callerUserId === currentUserId) return;
+
+        setWsIncomingCall({
+          id: raw.id || `ws-call-${roomId}`,
+          roomId,
+          roomTitle: raw.roomTitle || raw.callerName || 'Panggilan Masuk',
+          roomType: raw.roomType || 'DIRECT',
+          mode: raw.mode === 'VIDEO' ? 'VIDEO' : 'AUDIO',
+          status: 'RINGING',
+          callState: 'RINGING',
+          isPeerConnected: false,
+          peerName: raw.peerName ?? raw.callerName ?? null,
+          peerPhone: raw.peerPhone ?? null,
+          connectedAt: null,
+          callerUserId: raw.callerUserId || '',
+          callerName: raw.callerName || 'Peserta',
+          callerAvatarUrl: raw.callerAvatarUrl ?? null,
+          startedAt: raw.startedAt || new Date().toISOString(),
+          participantCount: raw.participantCount ?? 1,
+          webCallUrl: raw.webCallUrl ?? null,
+        });
+      } else if (msg.type === 'CALL_ENDED' || msg.type === 'CALL_CONNECTED') {
+        const raw = (msg.data && typeof msg.data === 'object'
+          ? msg.data
+          : msg) as { roomId?: string; id?: string };
+        setWsIncomingCall(prev => {
+          if (!prev) return null;
+          if (!raw.roomId || prev.roomId === raw.roomId || prev.id === raw.id) {
+            return null;
+          }
+          return prev;
+        });
+      }
+    });
+
+    return () => unsub();
+  }, [isAuthenticated, currentUserId]);
+
+  // Inisialisasi notifikasi & daftarkan push token hanya di build yang mendukung
   useEffect(() => {
     if (!isAuthenticated) return;
 
     const setupNotifications = async () => {
+      const Notifications = loadNotificationsSafe();
+      if (!Notifications) return;
+
       try {
+        Notifications.setNotificationHandler({
+          handleNotification: async () => ({
+            shouldShowBanner: true,
+            shouldShowList: true,
+            shouldPlaySound: true,
+            shouldSetBadge: false,
+          }),
+        });
+
         const perm = await Notifications.getPermissionsAsync();
         let granted = perm.granted;
         if (!granted) {
@@ -60,14 +135,16 @@ export function IncomingCallOverlay() {
           });
         }
 
-        const tokenObj = await Notifications.getDevicePushTokenAsync().catch(
-          () => null
-        );
-        if (tokenObj?.data && typeof tokenObj.data === 'string') {
-          await participantService.registerPushToken(tokenObj.data, Platform.OS);
+        if (!IS_EXPO_GO) {
+          const tokenObj = await Notifications.getDevicePushTokenAsync().catch(
+            () => null
+          );
+          if (tokenObj?.data && typeof tokenObj.data === 'string') {
+            await participantService.registerPushToken(tokenObj.data, Platform.OS);
+          }
         }
       } catch {
-        // Jangan gagalkan render di Expo Go jika push token native belum tersedia
+        // Jangan pernah gagalkan render atau reload app
       }
     };
 
@@ -78,21 +155,33 @@ export function IncomingCallOverlay() {
     queryKey: ['incoming-active-calls'],
     queryFn: () => participantService.getIncomingActiveCalls(),
     enabled: isAuthenticated,
-    refetchInterval: 4000,
+    refetchInterval: 8000,
   });
 
   const activeIncomingCall: ActiveCallSessionDTO | null = useMemo(() => {
     if (!isAuthenticated || pathname.includes('/chat/call')) return null;
+    if (wsIncomingCall && !dismissedIds.includes(wsIncomingCall.id)) {
+      return wsIncomingCall;
+    }
     const calls = callsQuery.data ?? [];
     return (
       calls.find(
         c =>
           c.callerUserId !== currentUserId &&
           !dismissedIds.includes(c.id) &&
-          (c.status === 'RINGING' || c.status === 'ACTIVE')
+          (c.callState === 'RINGING' ||
+            c.status === 'RINGING' ||
+            c.status === 'ACTIVE')
       ) ?? null
     );
-  }, [callsQuery.data, currentUserId, dismissedIds, isAuthenticated, pathname]);
+  }, [
+    wsIncomingCall,
+    callsQuery.data,
+    currentUserId,
+    dismissedIds,
+    isAuthenticated,
+    pathname,
+  ]);
 
   // Trigger getar & local OS notification saat panggilan masuk baru terdeteksi
   useEffect(() => {
@@ -105,20 +194,24 @@ export function IncomingCallOverlay() {
 
     if (!notifiedIdsRef.current.has(activeIncomingCall.id)) {
       notifiedIdsRef.current.add(activeIncomingCall.id);
-      void Notifications.scheduleNotificationAsync({
-        content: {
-          title:
-            activeIncomingCall.mode === 'VIDEO'
-              ? 'Panggilan Video Masuk'
-              : 'Telepon Masuk',
-          body: `${activeIncomingCall.callerName} • ${activeIncomingCall.roomTitle}`,
-          data: {
-            roomId: activeIncomingCall.roomId,
-            mode: activeIncomingCall.mode,
+      const Notifications = loadNotificationsSafe();
+      if (Notifications) {
+        void Notifications.scheduleNotificationAsync({
+          content: {
+            title:
+              activeIncomingCall.mode === 'VIDEO'
+                ? 'Panggilan Video Masuk'
+                : 'Telepon Masuk',
+            body: `${activeIncomingCall.callerName} • ${activeIncomingCall.roomTitle}`,
+            data: {
+              type: 'INCOMING_CALL',
+              roomId: activeIncomingCall.roomId,
+              mode: activeIncomingCall.mode,
+            },
           },
-        },
-        trigger: null,
-      }).catch(() => {});
+          trigger: null,
+        }).catch(() => {});
+      }
     }
 
     return () => {
@@ -134,6 +227,8 @@ export function IncomingCallOverlay() {
   const handleDecline = () => {
     Vibration.cancel();
     setDismissedIds(prev => [...prev, activeIncomingCall.id]);
+    // Beri tahu server agar penelepon langsung tahu panggilan ditolak/berakhir
+    void participantService.endOrLeaveCall(activeIncomingCall.roomId);
   };
 
   const handleAccept = () => {

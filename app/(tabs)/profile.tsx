@@ -3,9 +3,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Image,
   Modal,
   Pressable,
@@ -21,7 +23,7 @@ import { NatataColors, NatataRadius, NatataSpacing } from '@/constants/theme';
 import { authService } from '@/services/authService';
 import { participantService } from '@/services/participantService';
 import { useAuthStore } from '@/store/authStore';
-import { natataAlert } from '@/store/uiStore';
+import { natataAlert, useUiStore } from '@/store/uiStore';
 import { maskEmail, maskNik, maskPhone } from '@/utils/masking';
 
 export default function ProfileScreen() {
@@ -30,10 +32,80 @@ export default function ProfileScreen() {
   const logout = useAuthStore(state => state.logout);
   const refreshUser = useAuthStore(state => state.refreshUser);
   const patchUserLocal = useAuthStore(state => state.patchUserLocal);
+  const openQuickAction = useUiStore(state => state.openQuickAction);
   const [showSensitive, setShowSensitive] = useState(false);
   const [avatarSheetVisible, setAvatarSheetVisible] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [connectingGoogle, setConnectingGoogle] = useState(false);
+
+  // Micro-animations untuk Hero Member Card
+  const orbFloatAnim = useRef(new Animated.Value(0)).current;
+  const shimmerAnim = useRef(new Animated.Value(0)).current;
+  const enterAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.spring(enterAnim, {
+      toValue: 1,
+      friction: 8,
+      tension: 55,
+      useNativeDriver: true,
+    }).start();
+
+    const orbLoop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(orbFloatAnim, {
+          toValue: 1,
+          duration: 2800,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(orbFloatAnim, {
+          toValue: 0,
+          duration: 2800,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+
+    const shimmerLoop = Animated.loop(
+      Animated.sequence([
+        Animated.delay(1800),
+        Animated.timing(shimmerAnim, {
+          toValue: 1,
+          duration: 1600,
+          easing: Easing.inOut(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(shimmerAnim, {
+          toValue: 0,
+          duration: 0,
+          useNativeDriver: true,
+        }),
+        Animated.delay(2200),
+      ])
+    );
+
+    orbLoop.start();
+    shimmerLoop.start();
+    return () => {
+      orbLoop.stop();
+      shimmerLoop.stop();
+    };
+  }, [orbFloatAnim, shimmerAnim, enterAnim]);
+
+  const orbTranslateY = orbFloatAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, -12],
+  });
+  const shimmerTranslateX = shimmerAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-140, 420],
+  });
+  const enterTranslateY = enterAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [14, 0],
+  });
 
   const statsQuery = useQuery({
     queryKey: ['participant-stats', user?.id],
@@ -50,9 +122,20 @@ export default function ProfileScreen() {
     queryFn: () => participantService.getFaceBiometricStatus(),
   });
 
+  const integrationsQuery = useQuery({
+    queryKey: ['account-integrations', user?.id],
+    queryFn: () => participantService.getAccountIntegrations(),
+  });
+
   const stats = statsQuery.data ?? { total: 0, inProgress: 0, passed: 0, failed: 0 };
   const profile = profileQuery.data;
   const faceRegistered = faceQuery.data?.hasRegisteredFace ?? false;
+  const googleConnected = Boolean(integrationsQuery.data?.google?.connected);
+  const googleLinkedEmail =
+    integrationsQuery.data?.google?.email ||
+    profile?.user.email ||
+    user?.email ||
+    '-';
 
   const isRefreshing =
     statsQuery.isRefetching || profileQuery.isRefetching || faceQuery.isRefetching;
@@ -146,6 +229,36 @@ export default function ProfileScreen() {
   };
 
   const handleConnectGoogle = async () => {
+    if (googleConnected) {
+      natataAlert.confirm({
+        title: 'Putuskan Akun Google?',
+        message: `Tautan Google (${googleLinkedEmail}) akan diputuskan dari akun Natata Anda.`,
+        confirmText: 'Putuskan',
+        cancelText: 'Batal',
+        destructive: true,
+        onConfirm: () => {
+          void (async () => {
+            setConnectingGoogle(true);
+            try {
+              const res = await participantService.disconnectGoogleAccount();
+              await queryClient.invalidateQueries({
+                queryKey: ['account-integrations'],
+              });
+              natataAlert.success('Tautan Diputuskan', res.message);
+            } catch (err) {
+              natataAlert.error(
+                'Gagal Memutuskan',
+                err instanceof Error ? err.message : 'Gagal memutuskan akun Google.'
+              );
+            } finally {
+              setConnectingGoogle(false);
+            }
+          })();
+        },
+      });
+      return;
+    }
+
     setConnectingGoogle(true);
     try {
       await WebBrowser.openBrowserAsync(authService.getGoogleOAuthUrl(), {
@@ -156,6 +269,7 @@ export default function ProfileScreen() {
       await Promise.all([
         refreshUser(),
         queryClient.invalidateQueries({ queryKey: ['participant-profile'] }),
+        queryClient.invalidateQueries({ queryKey: ['account-integrations'] }),
       ]);
     } catch (err) {
       natataAlert.error(
@@ -211,49 +325,131 @@ export default function ProfileScreen() {
     },
   ];
 
+  const quickShortcuts = [
+    {
+      label: 'Absen Cepat',
+      icon: 'calendar-check-outline' as const,
+      color: '#0F9D8A',
+      bg: '#E6F6F3',
+      onPress: () => openQuickAction('attendance'),
+    },
+    {
+      label: 'Nata AI',
+      icon: 'robot-happy-outline' as const,
+      color: '#7C3AED',
+      bg: '#F3E8FF',
+      onPress: () => router.push('/chat/ai-assistant'),
+    },
+    {
+      label: 'Scan QR',
+      icon: 'qrcode-scan' as const,
+      color: '#0284C7',
+      bg: '#E0F2FE',
+      onPress: () => router.push('/scanner'),
+    },
+    {
+      label: 'Riwayat',
+      icon: 'certificate-outline' as const,
+      color: '#D97706',
+      bg: '#FEF3C7',
+      onPress: () => router.push('/(tabs)/history'),
+    },
+  ];
+
+  const activityMenuItems = [
+    {
+      title: 'Asisten Virtual Nata AI',
+      subtitle: 'Tanya jadwal, sertifikat & rekomendasi pelatihan',
+      icon: 'robot-happy-outline' as const,
+      accent: '#7C3AED',
+      softBg: '#F3E8FF',
+      badge: 'AI',
+      onPress: () => router.push('/chat/ai-assistant'),
+    },
+    {
+      title: 'Obrolan & Diskusi Kelas',
+      subtitle: 'Pesan pribadi, grup pelatihan & panggilan',
+      icon: 'chat-processing-outline' as const,
+      accent: '#0284C7',
+      softBg: '#E0F2FE',
+      badge: null,
+      onPress: () => router.push('/chat'),
+    },
+    {
+      title: 'Kabar & Pengumuman Resmi',
+      subtitle: 'Info terbaru jadwal & kebijakan pelatihan',
+      icon: 'bullhorn-variant-outline' as const,
+      accent: '#D97706',
+      softBg: '#FEF3C7',
+      badge: null,
+      onPress: () => router.push('/explore/announcements'),
+    },
+    {
+      title: 'Kotak Notifikasi',
+      subtitle: 'Riwayat pemberitahuan kelas & absensi',
+      icon: 'bell-ring-outline' as const,
+      accent: NatataColors.primary,
+      softBg: NatataColors.primarySoft,
+      badge: null,
+      onPress: () => router.push('/notifications'),
+    },
+  ];
+
   const menuItems = [
     {
       title: 'Profil Saya',
       subtitle: 'Data diri wajib & biodata peserta',
       icon: 'account-outline' as const,
-      accent: NatataColors.textPrimary,
+      accent: NatataColors.primaryDeep,
+      softBg: NatataColors.primarySoft,
+      badge: completionPercent < 100 ? `${completionPercent}%` : null,
       onPress: () => router.push('/account/personal-data'),
     },
     {
-      title: 'Registrasi Wajah',
+      title: 'AI Face ID Absensi',
       subtitle: faceRegistered
-        ? 'Terdaftar • Face ID Absensi aktif'
-        : 'Opsional • Face ID Absensi',
+        ? 'Biometrik aktif • Absen wajah otomatis'
+        : 'Daftar otomatis untuk absen tanpa kode',
       icon: 'face-recognition' as const,
       accent: NatataColors.primary,
+      softBg: NatataColors.primarySoft,
+      badge: faceRegistered ? 'Aktif' : 'Daftar',
       onPress: () => router.push('/account/face-biometric'),
     },
     {
       title: 'Pengaturan Akun',
       subtitle: 'Notifikasi & preferensi aplikasi',
       icon: 'cog-outline' as const,
-      accent: NatataColors.textPrimary,
+      accent: '#475569',
+      softBg: '#F1F5F9',
+      badge: null,
       onPress: () => router.push('/account/settings'),
     },
     {
       title: 'Ubah Password',
-      subtitle: 'Perbarui kata sandi akunmu',
+      subtitle: 'Perbarui kata sandi akunmu secara berkala',
       icon: 'key-outline' as const,
-      accent: NatataColors.textPrimary,
+      accent: '#475569',
+      softBg: '#F1F5F9',
+      badge: null,
       onPress: () => router.push('/account/change-password'),
     },
     {
       title: 'Perangkat & Sesi',
       subtitle: 'Pantau perangkat yang sedang masuk',
       icon: 'devices' as const,
-      accent: NatataColors.textPrimary,
+      accent: '#475569',
+      softBg: '#F1F5F9',
+      badge: null,
       onPress: () => router.push('/account/sessions'),
     },
     {
       title: 'Pusat Bantuan',
-      subtitle: 'Panduan peserta & kontak bantuan',
+      subtitle: 'Panduan peserta & kontak bantuan resmi',
       icon: 'help-circle-outline' as const,
-      accent: NatataColors.textPrimary,
+      accent: '#0F9D8A',
+      softBg: '#E6F6F3',
+      badge: null,
       onPress: () => router.push('/account/help'),
     },
   ];
@@ -272,8 +468,52 @@ export default function ProfileScreen() {
           />
         }
       >
-        {/* Header Profil Peserta */}
-        <Surface style={styles.profileCard} elevation={1}>
+        {/* Hero Member Card Deep Emerald dengan Animasi Aurora & Shimmer */}
+        <Animated.View
+          style={[
+            styles.heroCard,
+            {
+              opacity: enterAnim,
+              transform: [{ translateY: enterTranslateY }],
+            },
+          ]}
+        >
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.heroOrbTop,
+              { transform: [{ translateY: orbTranslateY }] },
+            ]}
+          />
+          <View pointerEvents="none" style={styles.heroOrbBottom} />
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.heroShimmer,
+              {
+                transform: [
+                  { translateX: shimmerTranslateX },
+                  { rotate: '22deg' },
+                ],
+              },
+            ]}
+          />
+
+          <View style={styles.heroTopMeta}>
+            <View style={styles.memberBrandBadge}>
+              <MaterialCommunityIcons name="shield-star-outline" size={13} color="#6EE7B7" />
+              <Text style={styles.memberBrandText}>KARTU PESERTA NATATA</Text>
+            </View>
+            <Pressable
+              style={styles.heroQrChip}
+              onPress={() => openQuickAction('verify_cert')}
+              hitSlop={6}
+            >
+              <MaterialCommunityIcons name="certificate-outline" size={15} color="#FFFFFF" />
+              <Text style={styles.heroQrChipText}>Cek Sertif</Text>
+            </Pressable>
+          </View>
+
           <View style={styles.profileRow}>
             <Pressable
               style={styles.avatarWrap}
@@ -285,7 +525,7 @@ export default function ProfileScreen() {
                 <Image source={{ uri: avatarUri }} style={styles.avatarImg} />
               ) : (
                 <Avatar.Text
-                  size={62}
+                  size={66}
                   label={initials}
                   style={styles.avatar}
                   labelStyle={styles.avatarLabel}
@@ -302,91 +542,78 @@ export default function ProfileScreen() {
             </Pressable>
 
             <View style={styles.profileInfo}>
-              <Text style={styles.name} numberOfLines={1}>
+              <Text style={styles.heroName} numberOfLines={1}>
                 {displayName}
               </Text>
-              <Text style={styles.email} numberOfLines={1}>
+              <Text style={styles.heroEmail} numberOfLines={1}>
                 {displayEmail}
               </Text>
 
               <View style={styles.badgeRow}>
-                <View style={styles.codePill}>
-                  <Text style={styles.codePillText}>
+                <View style={styles.heroCodePill}>
+                  <Text style={styles.heroCodePillText}>
                     {profile?.participantProfile.participantCode ||
                       user?.participantCode ||
                       'PESERTA'}
                   </Text>
                 </View>
-                <View
-                  style={[
-                    styles.verifiedPill,
-                    profile?.participantProfile.verificationStatus === 'PENDING' && {
-                      backgroundColor: NatataColors.warningSoft,
-                    },
-                    profile?.participantProfile.verificationStatus === 'REJECTED' && {
-                      backgroundColor: NatataColors.errorSoft,
-                    },
-                  ]}
-                >
-                  <MaterialCommunityIcons
-                    name={
-                      profile?.participantProfile.verificationStatus === 'PENDING'
-                        ? 'clock-outline'
-                        : profile?.participantProfile.verificationStatus === 'REJECTED'
-                        ? 'alert-circle-outline'
-                        : 'check-circle'
-                    }
-                    size={12}
-                    color={
-                      profile?.participantProfile.verificationStatus === 'PENDING'
-                        ? NatataColors.warning
-                        : profile?.participantProfile.verificationStatus === 'REJECTED'
-                        ? NatataColors.error
-                        : NatataColors.success
-                    }
-                  />
-                  <Text
+                <View style={styles.heroStatusPill}>
+                  <View
                     style={[
-                      styles.verifiedPillText,
-                      profile?.participantProfile.verificationStatus === 'PENDING' && {
-                        color: NatataColors.warning,
-                      },
-                      profile?.participantProfile.verificationStatus === 'REJECTED' && {
-                        color: NatataColors.error,
+                      styles.heroStatusDot,
+                      {
+                        backgroundColor:
+                          profile?.participantProfile.verificationStatus === 'PENDING'
+                            ? '#FBBF24'
+                            : profile?.participantProfile.verificationStatus === 'REJECTED'
+                            ? '#F87171'
+                            : '#34D399',
                       },
                     ]}
-                  >
+                  />
+                  <Text style={styles.heroStatusText}>
                     {profile?.participantProfile.verificationStatus === 'PENDING'
                       ? 'Menunggu Verifikasi'
                       : profile?.participantProfile.verificationStatus === 'REJECTED'
                       ? 'Perlu Perbaikan'
-                      : 'Aktif'}
+                      : 'Terverifikasi'}
                   </Text>
                 </View>
               </View>
             </View>
           </View>
-        </Surface>
 
-        {/* Statistik Singkat (Total, Proses, Lulus, Tidak Lulus) */}
-        <Text style={styles.sectionLabel}>Statistik Pelatihan</Text>
-        <View style={styles.statsGrid}>
-          {statItems.map(item => (
-            <Surface key={item.label} style={styles.statCard} elevation={0}>
-              <View style={[styles.statIconWrap, { backgroundColor: item.softBg }]}>
-                <MaterialCommunityIcons
-                  name={item.icon}
-                  size={20}
-                  color={item.color}
-                />
-              </View>
-              <View style={styles.statTextWrap}>
-                <Text style={styles.statNumber}>{item.value}</Text>
-                <Text style={styles.statLabel} numberOfLines={1}>
+          {/* Compact 4-Stat Strip di dalam Hero Card */}
+          <View style={styles.heroStatsStrip}>
+            {statItems.map(item => (
+              <View key={item.label} style={styles.heroStatCell}>
+                <Text style={styles.heroStatNum}>{item.value}</Text>
+                <Text style={styles.heroStatLbl} numberOfLines={1}>
                   {item.label}
                 </Text>
               </View>
-            </Surface>
+            ))}
+          </View>
+        </Animated.View>
+
+        {/* Akses Cepat 4 Shortcut Pintar */}
+        <View style={styles.shortcutRow}>
+          {quickShortcuts.map(sc => (
+            <Pressable
+              key={sc.label}
+              onPress={sc.onPress}
+              style={({ pressed }) => [
+                styles.shortcutCard,
+                pressed && { transform: [{ scale: 0.95 }], opacity: 0.9 },
+              ]}
+            >
+              <View style={[styles.shortcutIconWrap, { backgroundColor: sc.bg }]}>
+                <MaterialCommunityIcons name={sc.icon} size={21} color={sc.color} />
+              </View>
+              <Text style={styles.shortcutLabel} numberOfLines={1}>
+                {sc.label}
+              </Text>
+            </Pressable>
           ))}
         </View>
 
@@ -537,9 +764,18 @@ export default function ProfileScreen() {
             <Ionicons name="logo-google" size={20} color="#DB4437" />
           </View>
           <View style={styles.googleTextWrap}>
-            <Text style={styles.googleTitle}>Akun Google</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={styles.googleTitle}>Akun Google</Text>
+              {googleConnected ? (
+                <View style={styles.verifiedPill}>
+                  <Text style={styles.verifiedPillText}>Terhubung</Text>
+                </View>
+              ) : null}
+            </View>
             <Text style={styles.googleSub} numberOfLines={1}>
-              Tautkan dengan {rawEmail} untuk masuk lebih cepat
+              {googleConnected
+                ? googleLinkedEmail
+                : `Tautkan dengan ${rawEmail} untuk masuk lebih cepat`}
             </Text>
           </View>
           <Pressable
@@ -549,18 +785,75 @@ export default function ProfileScreen() {
             disabled={connectingGoogle}
             style={({ pressed }) => [
               styles.googleConnectBtn,
+              googleConnected && {
+                backgroundColor: NatataColors.errorSoft,
+                borderColor: '#FECACA',
+              },
               pressed && { opacity: 0.84 },
             ]}
           >
             {connectingGoogle ? (
               <ActivityIndicator size={13} color={NatataColors.primaryDeep} />
             ) : (
-              <Text style={styles.googleConnectText}>Hubungkan</Text>
+              <Text
+                style={[
+                  styles.googleConnectText,
+                  googleConnected && { color: NatataColors.error },
+                ]}
+              >
+                {googleConnected ? 'Putuskan' : 'Hubungkan'}
+              </Text>
             )}
           </Pressable>
         </Surface>
 
-        {/* Daftar Menu Akun */}
+        {/* Menu Layanan & Aktivitas Peserta */}
+        <Text style={styles.sectionLabel}>Layanan & Aktivitas</Text>
+        <Surface style={styles.menuCard} elevation={0}>
+          {activityMenuItems.map((item, idx) => (
+            <View key={item.title}>
+              {idx > 0 ? <View style={styles.divider} /> : null}
+              <Pressable
+                style={({ pressed }) => [
+                  styles.menuItem,
+                  pressed && styles.menuItemPressed,
+                ]}
+                onPress={item.onPress}
+              >
+                <View
+                  style={[styles.menuIconWrap, { backgroundColor: item.softBg }]}
+                >
+                  <MaterialCommunityIcons
+                    name={item.icon}
+                    size={21}
+                    color={item.accent}
+                  />
+                </View>
+
+                <View style={styles.menuTextWrap}>
+                  <View style={styles.menuTitleRow}>
+                    <Text style={styles.menuTitle}>{item.title}</Text>
+                    {item.badge ? (
+                      <View style={styles.menuBadgePill}>
+                        <Text style={styles.menuBadgeText}>{item.badge}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  <Text style={styles.menuSubtitle}>{item.subtitle}</Text>
+                </View>
+
+                <MaterialCommunityIcons
+                  name="chevron-right"
+                  size={20}
+                  color={NatataColors.textMuted}
+                />
+              </Pressable>
+            </View>
+          ))}
+        </Surface>
+
+        {/* Daftar Menu Akun & Keamanan */}
+        <Text style={styles.sectionLabel}>Akun & Keamanan</Text>
         <Surface style={styles.menuCard} elevation={0}>
           {menuItems.map((item, idx) => (
             <View key={item.title}>
@@ -573,10 +866,7 @@ export default function ProfileScreen() {
                 onPress={item.onPress}
               >
                 <View
-                  style={[
-                    styles.menuIconWrap,
-                    item.accent === NatataColors.primary && styles.menuIconHighlight,
-                  ]}
+                  style={[styles.menuIconWrap, { backgroundColor: item.softBg }]}
                 >
                   <MaterialCommunityIcons
                     name={item.icon}
@@ -586,7 +876,14 @@ export default function ProfileScreen() {
                 </View>
 
                 <View style={styles.menuTextWrap}>
-                  <Text style={styles.menuTitle}>{item.title}</Text>
+                  <View style={styles.menuTitleRow}>
+                    <Text style={styles.menuTitle}>{item.title}</Text>
+                    {item.badge ? (
+                      <View style={styles.menuBadgePill}>
+                        <Text style={styles.menuBadgeText}>{item.badge}</Text>
+                      </View>
+                    ) : null}
+                  </View>
                   <Text style={styles.menuSubtitle}>{item.subtitle}</Text>
                 </View>
 
@@ -1174,5 +1471,201 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: '700',
     color: NatataColors.textSecondary,
+  },
+  heroCard: {
+    backgroundColor: '#062B26',
+    borderRadius: 26,
+    padding: 18,
+    marginBottom: 14,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(110, 231, 183, 0.22)',
+    shadowColor: '#062B26',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.24,
+    shadowRadius: 18,
+    elevation: 8,
+    gap: 14,
+  },
+  heroOrbTop: {
+    position: 'absolute',
+    top: -45,
+    right: -35,
+    width: 170,
+    height: 170,
+    borderRadius: 85,
+    backgroundColor: 'rgba(16, 185, 129, 0.30)',
+  },
+  heroOrbBottom: {
+    position: 'absolute',
+    bottom: -60,
+    left: -40,
+    width: 160,
+    height: 160,
+    borderRadius: 80,
+    backgroundColor: 'rgba(94, 234, 212, 0.16)',
+  },
+  heroShimmer: {
+    position: 'absolute',
+    top: -40,
+    bottom: -40,
+    width: 48,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+  },
+  heroTopMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  memberBrandBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(110, 231, 183, 0.28)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: NatataRadius.full,
+  },
+  memberBrandText: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+    color: '#CCFBF1',
+  },
+  heroQrChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(15, 157, 138, 0.72)',
+    borderWidth: 1,
+    borderColor: 'rgba(167, 243, 208, 0.45)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: NatataRadius.full,
+  },
+  heroQrChipText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  heroName: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#FFFFFF',
+    letterSpacing: -0.2,
+  },
+  heroEmail: {
+    fontSize: 12.5,
+    color: 'rgba(204, 251, 241, 0.78)',
+    marginTop: 1,
+  },
+  heroCodePill: {
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: NatataRadius.full,
+  },
+  heroCodePillText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#ECFDF5',
+    letterSpacing: 0.3,
+  },
+  heroStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(16, 185, 129, 0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(52, 211, 153, 0.32)',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: NatataRadius.full,
+  },
+  heroStatusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  heroStatusText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#D1FAE5',
+  },
+  heroStatsStrip: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(255, 255, 255, 0.09)',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
+    paddingVertical: 11,
+    paddingHorizontal: 6,
+  },
+  heroStatCell: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 2,
+  },
+  heroStatNum: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  heroStatLbl: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: 'rgba(204, 251, 241, 0.76)',
+  },
+  shortcutRow: {
+    flexDirection: 'row',
+    gap: 9,
+    marginBottom: 18,
+  },
+  shortcutCard: {
+    flex: 1,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E5ECE9',
+    paddingVertical: 12,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    gap: 6,
+    shadowColor: '#0F3D36',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  shortcutIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shortcutLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: NatataColors.textPrimary,
+  },
+  menuTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  menuBadgePill: {
+    backgroundColor: NatataColors.primarySoft,
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
+    borderRadius: NatataRadius.full,
+  },
+  menuBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: NatataColors.primaryDeep,
   },
 });

@@ -63,17 +63,21 @@ export const authService = {
       const loginRes = await apiClient.post<ApiResponse<LoginResponseData>>('/auth/login', {
         identifier: payload.identifier.trim(),
         password: payload.password,
+        clientType: 'mobile',
+        rememberMe: true,
       });
 
       const loginData = loginRes.data?.data;
-      if (!loginRes.data?.success || !loginData?.token) {
+      const accessToken = loginData?.accessToken || loginData?.token;
+      if (!loginRes.data?.success || !accessToken) {
         throw new Error(loginRes.data?.message || 'Token autentikasi tidak diterima dari server.');
       }
 
-      const roles = loginData.roles ?? [];
+      const roles = loginData.roles ?? loginData.user?.roles ?? [];
+      const redirectHint = loginData.redirectTo || loginData.homePath || '';
       const isParticipantRedirect =
-        typeof loginData.redirectTo === 'string' &&
-        loginData.redirectTo.toLowerCase().includes('participant');
+        typeof redirectHint === 'string' &&
+        redirectHint.toLowerCase().includes('participant');
 
       if (roles.length > 0 && !isParticipantRole(roles) && !isParticipantRedirect) {
         throw new Error(
@@ -81,9 +85,27 @@ export const authService = {
         );
       }
 
-      await tokenStorage.setToken(loginData.token);
+      await tokenStorage.setToken(accessToken);
+      if (loginData.refreshToken) {
+        await tokenStorage.setRefreshToken(loginData.refreshToken);
+      }
 
-      const user = await this.getMe();
+      let user: User;
+      try {
+        user = await this.getMe();
+      } catch {
+        if (loginData.user) {
+          user = {
+            ...loginData.user,
+            avatarUrl: resolveUserAvatar(loginData.user.avatarUrl),
+            role: loginData.user.role || roles[0] || 'PARTICIPANT',
+            roles: loginData.user.roles ?? (roles.length ? roles : ['PARTICIPANT']),
+          };
+        } else {
+          throw new Error('Gagal memuat profil peserta setelah login.');
+        }
+      }
+
       if (!isParticipantRole(user.roles ?? [], user.role)) {
         await tokenStorage.clearAll();
         throw new Error(
@@ -95,7 +117,7 @@ export const authService = {
 
       return {
         user,
-        token: loginData.token,
+        token: accessToken,
       };
     } catch (error) {
       await tokenStorage.clearAll();
@@ -123,27 +145,57 @@ export const authService = {
   },
 
   /**
-   * Memulihkan sesi saat aplikasi dibuka menggunakan Bearer Token yang tersimpan.
+   * Memulihkan sesi jangka panjang saat aplikasi dibuka di Android/iOS.
+   * Mendukung auto-refresh token bila access token kedaluwarsa, serta mempertahankan
+   * sesi dari cache lokal bila perangkat sedang offline sementara.
    */
   async restoreSession(): Promise<AuthSessionResult | null> {
-    const token = await tokenStorage.getToken();
-    if (!token) {
+    const [storedToken, refreshToken, cachedUserRaw] = await Promise.all([
+      tokenStorage.getToken(),
+      tokenStorage.getRefreshToken(),
+      tokenStorage.getUserCache(),
+    ]);
+
+    if (!storedToken && !refreshToken) {
       return null;
     }
 
     try {
+      // Interceptor apiClient otomatis me-refresh accessToken jika 401
       const user = await this.getMe();
       if (!isParticipantRole(user.roles ?? [], user.role)) {
         await tokenStorage.clearAll();
         return null;
       }
       await tokenStorage.setUserCache(JSON.stringify(user));
+      const latestToken = (await tokenStorage.getToken()) || storedToken || '';
       return {
         user,
-        token,
+        token: latestToken,
       };
-    } catch {
-      await tokenStorage.clearAll();
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      // Hanya hapus sesi jika server secara eksplisit menolak (401/403)
+      if (status === 401 || status === 403) {
+        await tokenStorage.clearAll();
+        return null;
+      }
+
+      // Jika offline / gangguan jaringan sementara, pertahankan sesi dari cache lokal
+      if (cachedUserRaw && (storedToken || refreshToken)) {
+        try {
+          const cachedUser = JSON.parse(cachedUserRaw) as User;
+          if (cachedUser?.id && isParticipantRole(cachedUser.roles ?? [], cachedUser.role)) {
+            return {
+              user: cachedUser,
+              token: storedToken || refreshToken || '',
+            };
+          }
+        } catch {
+          // Cache rusak
+        }
+      }
+
       return null;
     }
   },

@@ -164,30 +164,33 @@ export default function WorkspaceTasksScreen() {
             />
           }
         >
-          {/* Ringkasan Progres Tugas */}
-          <View style={styles.summaryRow}>
-            <Surface style={styles.summaryCard} elevation={0}>
-              <Text style={styles.summaryNum}>{summary.total}</Text>
-              <Text style={styles.summaryLabel}>Total</Text>
-            </Surface>
-            <Surface style={styles.summaryCard} elevation={0}>
-              <Text style={[styles.summaryNum, { color: NatataColors.warning }]}>
+          {/* Deep-Emerald Classroom Summary Hero */}
+          <View style={styles.heroSummaryBanner}>
+            <View style={styles.heroSumItem}>
+              <Text style={styles.heroSumNum}>{summary.total}</Text>
+              <Text style={styles.heroSumLbl}>Total</Text>
+            </View>
+            <View style={styles.heroSumDiv} />
+            <View style={styles.heroSumItem}>
+              <Text style={[styles.heroSumNum, { color: '#FDE68A' }]}>
                 {summary.pending + summary.returned}
               </Text>
-              <Text style={styles.summaryLabel}>Perlu Aksi</Text>
-            </Surface>
-            <Surface style={styles.summaryCard} elevation={0}>
-              <Text style={[styles.summaryNum, { color: NatataColors.info }]}>
+              <Text style={styles.heroSumLbl}>Perlu Aksi</Text>
+            </View>
+            <View style={styles.heroSumDiv} />
+            <View style={styles.heroSumItem}>
+              <Text style={[styles.heroSumNum, { color: '#7DD3FC' }]}>
                 {summary.submitted}
               </Text>
-              <Text style={styles.summaryLabel}>Dikirim</Text>
-            </Surface>
-            <Surface style={styles.summaryCard} elevation={0}>
-              <Text style={[styles.summaryNum, { color: NatataColors.success }]}>
+              <Text style={styles.heroSumLbl}>Dikirim</Text>
+            </View>
+            <View style={styles.heroSumDiv} />
+            <View style={styles.heroSumItem}>
+              <Text style={[styles.heroSumNum, { color: '#6EE7B7' }]}>
                 {summary.graded}
               </Text>
-              <Text style={styles.summaryLabel}>Dinilai</Text>
-            </Surface>
+              <Text style={styles.heroSumLbl}>Dinilai</Text>
+            </View>
           </View>
 
           {/* Filter Pills */}
@@ -349,6 +352,36 @@ const styles = StyleSheet.create({
   summaryRow: {
     flexDirection: 'row',
     gap: 8,
+  },
+  heroSummaryBanner: {
+    backgroundColor: '#062B26',
+    borderRadius: 20,
+    paddingVertical: 14,
+    paddingHorizontal: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(110, 231, 183, 0.22)',
+  },
+  heroSumItem: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 2,
+  },
+  heroSumNum: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  heroSumLbl: {
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: '#CCFBF1',
+  },
+  heroSumDiv: {
+    width: 1,
+    height: 26,
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
   },
   summaryCard: {
     flex: 1,

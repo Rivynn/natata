@@ -2,11 +2,12 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { setAudioModeAsync } from 'expo-audio';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { router, useLocalSearchParams } from 'expo-router';
-import * as WebBrowser from 'expo-web-browser';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Image,
+  Linking,
   Pressable,
   StyleSheet,
   View,
@@ -16,6 +17,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { NatataColors, NatataRadius, NatataSpacing } from '@/constants/theme';
 import { participantService } from '@/services/participantService';
+import { realtimeSocket } from '@/services/realtimeSocket';
 import { natataAlert } from '@/store/uiStore';
 import type { ActiveCallSessionDTO, ChatCallMode } from '@/types/api.types';
 
@@ -23,6 +25,12 @@ function formatCallDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function normalizeWaPhone(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  return digits;
 }
 
 export default function ChatCallScreen() {
@@ -51,8 +59,54 @@ export default function ChatCallScreen() {
   const [speakerOn, setSpeakerOn] = useState(initialMode === 'VIDEO');
   const [cameraFacing, setCameraFacing] = useState<'front' | 'back'>('front');
   const [callSession, setCallSession] = useState<ActiveCallSessionDTO | null>(null);
-  const [connecting, setConnecting] = useState(true);
+  const [initializing, setInitializing] = useState(true);
   const [elapsedSec, setElapsedSec] = useState(0);
+
+  const wasConnectedRef = useRef(false);
+  const endedByUserRef = useRef(false);
+  const hasSeenServerActiveRef = useRef(false);
+  const consecutiveNullPollsRef = useRef(0);
+  const callStartedAtMsRef = useRef(Date.now());
+  const pulseAnim = useRef(new Animated.Value(1)).current;
+
+  // Pairing logic: HANYA dianggap terhubung bila backend menyatakan CONNECTED / isPeerConnected / >=2 peserta
+  const isPairedConnected = Boolean(
+    callSession &&
+      (callSession.callState === 'CONNECTED' ||
+        callSession.isPeerConnected ||
+        (callSession.participantCount ?? 0) >= 2 ||
+        (incoming === '1' && !initializing))
+  );
+
+  useEffect(() => {
+    if (isPairedConnected) {
+      wasConnectedRef.current = true;
+    }
+  }, [isPairedConnected]);
+
+  // Animasi ring berdering saat status RINGING (belum diangkat)
+  useEffect(() => {
+    if (isPairedConnected) {
+      pulseAnim.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1.09,
+          duration: 750,
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 750,
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [isPairedConnected, pulseAnim]);
 
   useEffect(() => {
     let active = true;
@@ -67,6 +121,7 @@ export default function ChatCallScreen() {
       }).catch(() => {});
 
       try {
+        callStartedAtMsRef.current = Date.now();
         const session = await participantService.startOrJoinCall(
           resolvedRoomId,
           initialMode
@@ -80,11 +135,12 @@ export default function ChatCallScreen() {
             'Panggilan Tidak Tersambung',
             err instanceof Error
               ? err.message
-              : 'Endpoint panggilan belum aktif di server.'
+              : 'Endpoint panggilan belum aktif di server.',
+            () => router.back()
           );
         }
       } finally {
-        if (active) setConnecting(false);
+        if (active) setInitializing(false);
       }
     };
 
@@ -99,43 +155,142 @@ export default function ChatCallScreen() {
     };
   }, [resolvedRoomId, initialMode]);
 
+  // Timer durasi HANYA berjalan setelah lawan bicara benar-benar terhubung (paired)
   useEffect(() => {
-    if (connecting) return;
+    if (!isPairedConnected) return;
     const timer = setInterval(() => {
       setElapsedSec(s => s + 1);
     }, 1000);
     return () => clearInterval(timer);
-  }, [connecting]);
+  }, [isPairedConnected]);
 
-  // Sinkronkan jumlah peserta aktif tiap 4 detik
+  // Listener Real-Time WebSocket (CALL_CONNECTED & CALL_ENDED) lintas Android <-> Web
   useEffect(() => {
     if (!resolvedRoomId) return;
-    const poll = setInterval(() => {
-      void participantService.getRoomActiveCall(resolvedRoomId).then(res => {
-        if (res) {
-          setCallSession(prev => (prev ? { ...prev, ...res } : res));
-        }
-      });
-    }, 4000);
-    return () => clearInterval(poll);
+
+    const unsub = realtimeSocket.subscribe(msg => {
+      if (endedByUserRef.current) return;
+      const payload = (msg.data && typeof msg.data === 'object'
+        ? msg.data
+        : msg) as {
+        roomId?: string;
+        participantCount?: number;
+        connectedAt?: string;
+      };
+      if (payload.roomId && payload.roomId !== resolvedRoomId) return;
+
+      if (msg.type === 'CALL_CONNECTED') {
+        wasConnectedRef.current = true;
+        hasSeenServerActiveRef.current = true;
+        setCallSession(prev =>
+          prev
+            ? {
+                ...prev,
+                status: 'ACTIVE',
+                callState: 'CONNECTED',
+                isPeerConnected: true,
+                participantCount: Math.max(
+                  2,
+                  payload.participantCount ?? prev.participantCount ?? 2
+                ),
+                connectedAt: payload.connectedAt || new Date().toISOString(),
+              }
+            : prev
+        );
+      } else if (msg.type === 'CALL_ENDED') {
+        endedByUserRef.current = true;
+        natataAlert.info(
+          'Panggilan Berakhir',
+          wasConnectedRef.current
+            ? 'Lawan bicara telah mengakhiri panggilan.'
+            : 'Panggilan tidak dijawab atau ditolak oleh lawan bicara.',
+          () => router.back()
+        );
+      }
+    });
+
+    return () => unsub();
   }, [resolvedRoomId]);
 
+  // Sinkronisasi cadangan status pairing (RINGING -> CONNECTED -> ENDED) tiap 4 detik
+  useEffect(() => {
+    if (!resolvedRoomId || initializing) return;
+
+    const poll = setInterval(() => {
+      void participantService.getRoomActiveCall(resolvedRoomId).then(res => {
+        if (endedByUserRef.current) return;
+
+        // Jika server secara eksplisit menyatakan ENDED
+        if (res && (res.status === 'ENDED' || res.callState === 'ENDED')) {
+          endedByUserRef.current = true;
+          clearInterval(poll);
+          natataAlert.info(
+            'Panggilan Berakhir',
+            wasConnectedRef.current
+              ? 'Lawan bicara telah mengakhiri panggilan.'
+              : 'Panggilan tidak dijawab atau ditolak oleh lawan bicara.',
+            () => router.back()
+          );
+          return;
+        }
+
+        // Jika poll mengembalikan null sementara, jangan langsung tutup panggilan saat baru mulai / berdering
+        if (!res) {
+          consecutiveNullPollsRef.current += 1;
+          const elapsedSinceStart = Date.now() - callStartedAtMsRef.current;
+          if (
+            hasSeenServerActiveRef.current &&
+            elapsedSinceStart > 6000 &&
+            consecutiveNullPollsRef.current >= 3
+          ) {
+            endedByUserRef.current = true;
+            clearInterval(poll);
+            natataAlert.info(
+              'Panggilan Berakhir',
+              wasConnectedRef.current
+                ? 'Lawan bicara telah mengakhiri panggilan.'
+                : 'Panggilan telah berakhir.',
+              () => router.back()
+            );
+          }
+          return;
+        }
+
+        consecutiveNullPollsRef.current = 0;
+        hasSeenServerActiveRef.current = true;
+
+        // Untuk panggilan personal (DIRECT): jika sebelumnya sudah terhubung lalu lawan bicara keluar
+        if (
+          !isGroup &&
+          wasConnectedRef.current &&
+          (res.participantCount ?? 1) < 2 &&
+          !res.isPeerConnected
+        ) {
+          endedByUserRef.current = true;
+          clearInterval(poll);
+          void participantService.endOrLeaveCall(resolvedRoomId);
+          natataAlert.info(
+            'Panggilan Selesai',
+            'Lawan bicara telah meninggalkan panggilan.',
+            () => router.back()
+          );
+          return;
+        }
+
+        setCallSession(prev => (prev ? { ...prev, ...res } : res));
+      });
+    }, 4000);
+
+    return () => clearInterval(poll);
+  }, [resolvedRoomId, initializing, isGroup]);
+
   const handleEndCall = async () => {
+    endedByUserRef.current = true;
     await participantService.endOrLeaveCall(resolvedRoomId);
     router.back();
   };
 
-  const handleOpenWebCall = async () => {
-    const targetUrl =
-      callSession?.webCallUrl ||
-      `https://natasyadvn.my.id/chat?roomId=${encodeURIComponent(resolvedRoomId)}&call=${callMode.toLowerCase()}`;
-    await WebBrowser.openBrowserAsync(targetUrl, {
-      presentationStyle: WebBrowser.WebBrowserPresentationStyle.FULL_SCREEN,
-      toolbarColor: '#0B1E1A',
-      controlsColor: '#FFFFFF',
-    });
-  };
-
+  const peerPhone = callSession?.peerPhone?.trim() || null;
   const showLiveCamera = callMode === 'VIDEO' && Boolean(cameraPerm?.granted);
 
   return (
@@ -170,24 +325,34 @@ export default function ChatCallScreen() {
             </Text>
           </View>
 
-          {callSession?.participantCount ? (
-            <View style={styles.countBadge}>
-              <MaterialCommunityIcons
-                name="account-group-outline"
-                size={14}
-                color="#FFFFFF"
-              />
-              <Text style={styles.countText}>
-                {callSession.participantCount} di ruang
-              </Text>
-            </View>
-          ) : null}
+          <View
+            style={[
+              styles.countBadge,
+              isPairedConnected && styles.countBadgeConnected,
+            ]}
+          >
+            <MaterialCommunityIcons
+              name={isPairedConnected ? 'check-circle' : 'phone-ring'}
+              size={13}
+              color="#FFFFFF"
+            />
+            <Text style={styles.countText}>
+              {isPairedConnected
+                ? `${Math.max(2, callSession?.participantCount ?? 2)} terhubung`
+                : 'Berdering'}
+            </Text>
+          </View>
         </View>
 
         {/* Center Stage */}
         <View style={styles.centerStage}>
           {!showLiveCamera ? (
-            <View style={styles.avatarRingOuter}>
+            <Animated.View
+              style={[
+                styles.avatarRingOuter,
+                { transform: [{ scale: pulseAnim }] },
+              ]}
+            >
               <View style={styles.avatarRingInner}>
                 {resolvedAvatar ? (
                   <Image
@@ -204,46 +369,59 @@ export default function ChatCallScreen() {
                   </View>
                 )}
               </View>
-            </View>
+            </Animated.View>
           ) : null}
 
           <Text style={styles.callerTitle} numberOfLines={2}>
-            {displayTitle}
+            {callSession?.peerName || displayTitle}
           </Text>
 
           <View style={styles.statusRow}>
-            {connecting ? (
+            {initializing ? (
               <>
                 <ActivityIndicator size="small" color="#A7F3D0" />
+                <Text style={styles.statusText}>Menyiapkan panggilan...</Text>
+              </>
+            ) : isPairedConnected ? (
+              <>
+                <View style={styles.connectedDot} />
                 <Text style={styles.statusText}>
-                  {incoming === '1'
-                    ? 'Menghubungkan ke panggilan...'
-                    : 'Memanggil peserta...'}
+                  Terhubung • {formatCallDuration(elapsedSec)}
                 </Text>
               </>
             ) : (
-              <Text style={styles.statusText}>
-                Tersambung • {formatCallDuration(elapsedSec)}
-              </Text>
+              <>
+                <ActivityIndicator size="small" color="#FDE68A" />
+                <Text style={styles.ringingText}>
+                  Memanggil / Menunggu lawan bicara mengangkat...
+                </Text>
+              </>
             )}
           </View>
 
-          {callSession?.token || callSession?.webCallUrl ? (
-            <Pressable
-              onPress={() => {
-                void handleOpenWebCall();
-              }}
-              style={styles.webMediaBtn}
-            >
-              <MaterialCommunityIcons
-                name="web"
-                size={16}
-                color="#A7F3D0"
-              />
-              <Text style={styles.webMediaText}>
-                Buka Ruang Media Audio/Video LiveKit
-              </Text>
-            </Pressable>
+          {/* Opsi cadangan Telepon Seluler / WhatsApp saat belum terangkat */}
+          {!isPairedConnected && peerPhone ? (
+            <View style={styles.fallbackPhoneRow}>
+              <Pressable
+                style={styles.fallbackPhoneBtn}
+                onPress={() => {
+                  void Linking.openURL(`tel:${peerPhone}`);
+                }}
+              >
+                <MaterialCommunityIcons name="phone-outgoing" size={15} color="#FFFFFF" />
+                <Text style={styles.fallbackPhoneText}>Telepon Seluler</Text>
+              </Pressable>
+
+              <Pressable
+                style={[styles.fallbackPhoneBtn, styles.waFallbackBtn]}
+                onPress={() => {
+                  void Linking.openURL(`https://wa.me/${normalizeWaPhone(peerPhone)}`);
+                }}
+              >
+                <MaterialCommunityIcons name="whatsapp" size={15} color="#FFFFFF" />
+                <Text style={styles.fallbackPhoneText}>WhatsApp</Text>
+              </Pressable>
+            </View>
           ) : null}
         </View>
 
@@ -353,10 +531,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: 'rgba(15, 157, 138, 0.38)',
+    backgroundColor: 'rgba(217, 119, 6, 0.45)',
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: NatataRadius.full,
+  },
+  countBadgeConnected: {
+    backgroundColor: 'rgba(22, 163, 74, 0.5)',
   },
   countText: {
     fontSize: 11.5,
@@ -406,23 +587,45 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
+  connectedDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: '#22C55E',
+  },
   statusText: {
     fontSize: 14,
-    fontWeight: '600',
+    fontWeight: '700',
     color: '#CCFBF1',
   },
-  webMediaBtn: {
+  ringingText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#FDE68A',
+    textAlign: 'center',
+  },
+  fallbackPhoneRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 4,
+  },
+  fallbackPhoneBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    backgroundColor: 'rgba(15, 157, 138, 0.85)',
-    paddingHorizontal: 15,
-    paddingVertical: 10,
+    gap: 6,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+    paddingHorizontal: 13,
+    paddingVertical: 8,
     borderRadius: NatataRadius.full,
-    marginTop: 8,
   },
-  webMediaText: {
-    fontSize: 12.5,
+  waFallbackBtn: {
+    backgroundColor: 'rgba(22, 163, 74, 0.45)',
+    borderColor: 'rgba(134, 239, 172, 0.4)',
+  },
+  fallbackPhoneText: {
+    fontSize: 12,
     fontWeight: '700',
     color: '#FFFFFF',
   },

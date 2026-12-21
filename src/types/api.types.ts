@@ -29,9 +29,13 @@ export interface LoginPayload {
 }
 
 export interface LoginResponseData {
-  roles: UserRole[];
+  roles?: UserRole[];
   redirectTo?: string;
+  homePath?: string;
   token?: string;
+  accessToken?: string;
+  refreshToken?: string;
+  expiresIn?: number;
   user?: User;
 }
 
@@ -86,6 +90,8 @@ export interface Enrollment {
   certificateNumber?: string | null;
   finalScore?: number | null;
   gradeLabel?: string | null;
+  participantCount?: number;
+  quota?: number;
   instructors: TrainingInstructor[];
 }
 
@@ -692,6 +698,11 @@ export interface ActiveCallSessionDTO {
   roomType: 'DIRECT' | 'TRAINING_GROUP' | string;
   mode: ChatCallMode;
   status: 'RINGING' | 'ACTIVE' | 'ENDED' | string;
+  callState?: 'RINGING' | 'CONNECTED' | 'ENDED' | string;
+  isPeerConnected?: boolean;
+  peerName?: string | null;
+  peerPhone?: string | null;
+  connectedAt?: string | null;
   callerUserId: string;
   callerName: string;
   callerAvatarUrl?: string | null;
@@ -701,6 +712,22 @@ export interface ActiveCallSessionDTO {
   serverUrl?: string | null;
   token?: string | null;
   webCallUrl?: string | null;
+}
+
+export interface AccountIntegrationsDTO {
+  google?: {
+    connected: boolean;
+    email?: string | null;
+    connectedAt?: string | null;
+  };
+}
+
+export interface AiChatMessageDTO {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: string;
+  escalatedRoomId?: string | null;
 }
 
 export interface ActiveAttendanceOverviewItem {
